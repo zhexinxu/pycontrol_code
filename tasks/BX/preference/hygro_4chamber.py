@@ -5,10 +5,10 @@ import pyControl.utility as pc
 from hardware_definition import board, teensy_sync
 
 
-pc.v.session_duration = 1.5 * pc.hour  # 1.5 hours
+pc.v.session_duration = 1 * pc.hour 
 pc.v.default_flowrate = 2000  # mL/min
-pc.v.rh_setpoints = [0, 40, 60, 100]
-pc.v.swap_intervals = [10, 30, 50, 70]  # minutes
+pc.v.rh_setpoints = [0, 30, 70, 100]
+pc.v.swap_intervals = [5, 25, 45]  # minutes
 
 events = ["teensy_sync", "swap", "session_timer"]
 states = ["task_on"]
@@ -40,7 +40,9 @@ def apply_setpoints():
         hygrostat.set_flowrate(pc.v.default_flowrate)
 
     pc.v.rh_1, pc.v.rh_2, pc.v.rh_3, pc.v.rh_4 = assignment
-    pc.print_variables(["rh_1", "rh_2", "rh_3", "rh_4"])
+    pc.print_variables([
+        "rh_1", "rh_2", "rh_3", "rh_4", "rh_setpoints", "swap_intervals"
+        ])
 
 
 def run_start():
@@ -62,4 +64,4 @@ def all_states(event):
 def run_end():
     for hygrostat in hygrostats:
         hygrostat.set_humidity(50)
-        hygrostat.set_flowrate(default_flowrate)
+        hygrostat.set_flowrate(pc.v.default_flowrate)

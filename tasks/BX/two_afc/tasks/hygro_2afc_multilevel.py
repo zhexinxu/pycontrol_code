@@ -16,8 +16,8 @@ pc.v.low_side = "right"
 # Hygrostat params
 pc.v.RH_levels = [24, 30, 36, 42, 47, 53, 58, 64, 70, 76]
 pc.v.RH_repetitions = [1, 2, 3, 3, 2, 2, 3, 3, 2, 1] # balance easy and near-threshold levels
-# pc.v.RH_levels = [30, 40, 45, 55, 60, 70] # easy entry for new cohort
-# pc.v.RH_repetitions = [4, 1, 1, 1, 1, 4]
+# pc.v.RH_levels = [30, 40, 60, 70] # easy entry for new cohort
+# pc.v.RH_repetitions = [4, 1, 1, 4]
 pc.v.RH_reference = 50  # reward reference, stick to 50%
 
 # Choosing high/low sides based on last digit of subject ID
@@ -32,14 +32,14 @@ def get_sides_from_subject_id():
 
 drawer = pc.drawer(repetitions=pc.v.RH_repetitions, humidity=pc.v.RH_levels)
 
-pc.v.flow_rate = 200 # mL/min
+pc.v.flow_rate = 1000 # mL/min
 pc.v.current_RH = pc.choice(drawer.original)['humidity']  # start at random RH
 pc.v.next_RH = pc.v.current_RH
 
 # Timing params
 pc.v.session_duration = 1.0 * pc.hour  # Session duration.
 pc.v.ITI_duration = 5 * pc.second  # Inter trial interval duration. Ensure this is longer than final valve flush duration.
-pc.v.timeout_duration = 4 * pc.second  # timeout for wrong trials (in addition to ITI)
+pc.v.timeout_duration = 8 * pc.second  # timeout for wrong trials (in addition to ITI)
 
 pc.v.required_center_hold_duration = 300  # ms. Currently, this is ~ the absolute minimum time the current trial's odor will have to fill the tube before the final valve.
 pc.v.air_delivery_duration = 1000
@@ -56,7 +56,7 @@ pc.v.n_allowed_rwds = int(pc.v.max_reward_vol / (pc.v.standard_rwd_vol * pc.v.re
 pc.v.reward_schedule = "random" # none, every_n, random
 pc.v.big_rwd_every_n = 10
 pc.v.big_rwd_counter = 0
-pc.v.big_rwd_multiplier = 10
+pc.v.big_rwd_multiplier = 5
 pc.v.reward_durations = pc.v.standard_rwd_durations
 
 # Variables.

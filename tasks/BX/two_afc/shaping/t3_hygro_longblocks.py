@@ -21,7 +21,7 @@ pc.v.session_duration = 1 * pc.hour  # Session duration.
 # For rwd durn multiplier of 0.75, ~ 225 rewards.
 pc.v.reward_duration_multiplier = 2
 pc.v.max_reward_vol = 2000 # mL
-pc.v.standard_rwd_vol = 5 # uL
+pc.v.standard_rwd_vol = 10 # uL
 pc.v.standard_rwd_durations = [x / 5.0 * pc.v.standard_rwd_vol for x in reward_msPer5uL]  # Reward delivery duration (ms) [left, right].
 pc.v.n_allowed_rwds = int(pc.v.max_reward_vol / (pc.v.standard_rwd_vol * pc.v.reward_duration_multiplier))  # total per session
 
