@@ -9,6 +9,7 @@ from pyqtgraph.Qt import QtGui, QtCore, QtWidgets
 from serial import SerialException
 
 from source.communication.pycboard import Pycboard, PyboardError
+from source.communication import hygrostat_logger
 from source.gui.settings import get_setting, user_folder
 from source.gui.plotting import Experiment_plot
 from source.gui.dialogs import Controls_dialog, Summary_variables_dialog
@@ -290,6 +291,7 @@ class Subjectbox(QtWidgets.QGroupBox):
         self.delay_printing = False
         self.subject_pers_vars = {}
         self.subject_sumr_vars = {}
+        self.hygrostat = None  # hygrostat_logger.Session while running.
 
         self.start_stop_button = QtWidgets.QPushButton("Start")
         self.start_stop_button.setIcon(QtGui.QIcon("source/gui/icons/play.svg"))
@@ -511,6 +513,9 @@ class Subjectbox(QtWidgets.QGroupBox):
         ex = self.run_exp_tab.experiment
         self.print_to_log("\nStarting experiment.\n")
         self.board.data_logger.open_data_file(ex.data_dir, ex.name, self.setup_name, self.subject, datetime.now())
+        self.hygrostat = hygrostat_logger.start(self.setup_name, self.board.data_logger.file_path, self.print_to_log)
+        if self.hygrostat:
+            self.run_exp_tab.experiment_plot.subject_plots[self.subject].hygrostat_start(self.hygrostat)
         self.board.start_framework()
         if self.user_API:
             self.user_API.run_start()
@@ -537,6 +542,9 @@ class Subjectbox(QtWidgets.QGroupBox):
                 self.print_to_log("\nError while stopping framework run.")
             if self.user_API:
                 self.user_API.run_stop()
+        if self.hygrostat:
+            self.print_to_log(self.hygrostat.stop())
+            self.hygrostat = None
         # Read persistent variables.
         subject_pvs = [v for v in self.subject_variables if v["persistent"]]
         if subject_pvs:

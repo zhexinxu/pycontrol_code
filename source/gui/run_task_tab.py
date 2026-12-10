@@ -5,6 +5,7 @@ from datetime import datetime
 from pyqtgraph.Qt import QtGui, QtCore, QtWidgets
 from serial import SerialException, SerialTimeoutException
 from source.communication.pycboard import Pycboard, PyboardError, _djb2_file
+from source.communication import hygrostat_logger
 from source.gui.settings import get_setting, user_folder
 from source.gui.dialogs import Controls_dialog
 from source.gui.custom_controls_dialog import Custom_controls_dialog, Custom_gui
@@ -33,6 +34,7 @@ class Run_task_tab(QtWidgets.QWidget):
         self.uploaded = False  # Whether selected task file is on board.
         self.fresh_task = None  # Whether task has been run or variables edited.
         self.user_API = None  # Overwritten by user API class.
+        self.hygrostat = None  # hygrostat_logger.Session while running.
         self.running = False
         self.controls_dialog = None
 
@@ -465,6 +467,14 @@ class Run_task_tab(QtWidgets.QWidget):
             self.board.data_logger.copy_task_file(self.data_dir, self.GUI_main.task_directory, "run_task-task_files")
         self.fresh_task = False
         self.running = True
+        if self.hygrostat:  # Left over from a run that did not stop cleanly.
+            self.print_to_log(self.hygrostat.stop())
+        data_file = self.board.data_logger.file_path if recording else None
+        self.hygrostat = hygrostat_logger.start(self.board_select.currentText(), data_file, self.print_to_log)
+        if self.hygrostat:
+            self.task_plot.hygrostat_start(self.hygrostat)
+        else:
+            self.task_plot.hide_hygrostat()
         self.board.start_framework()
         self.task_plot.run_start(recording)
         if self.user_API:
@@ -496,6 +506,9 @@ class Run_task_tab(QtWidgets.QWidget):
                 self.print_to_log(f"\nRun stopped at: {datetime.now().strftime('%Y/%m/%d %H:%M:%S')}")
             except PyboardError:
                 self.print_to_log("\nError while stopping framework run.")
+        if self.hygrostat:
+            self.print_to_log(self.hygrostat.stop())
+            self.hygrostat = None
         self.board.data_logger.close_files()
         self.task_plot.run_stop()
         if self.user_API:

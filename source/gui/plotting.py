@@ -1,4 +1,5 @@
 import time
+import logging
 from datetime import timedelta
 import numpy as np
 import pyqtgraph as pg
@@ -22,6 +23,7 @@ class Task_plot(QtWidgets.QWidget):
         self.states_plot = States_plot(self, data_len=get_setting("plotting", "state_history_len"))
         self.events_plot = Events_plot(self, data_len=get_setting("plotting", "event_history_len"))
         self.analog_plot = Analog_plot(self, data_dur=get_setting("plotting", "analog_history_dur"))
+        self.hygrostat_plot = Hygrostat_plot(self)
         self.run_clock = Run_clock(self.states_plot.axis)
 
         # Setup plots
@@ -38,7 +40,8 @@ class Task_plot(QtWidgets.QWidget):
         self.layout.addWidget(self.states_plot.axis, 0, 0, 1, 3)
         self.layout.addWidget(self.events_plot.axis, 1, 0, 1, 3)
         self.layout.addWidget(self.analog_plot.axis, 2, 0, 1, 3)
-        self.layout.addWidget(self.pause_button, 3, 0, 1, 3, QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.layout.addWidget(self.hygrostat_plot.widget, 3, 0, 1, 3)
+        self.layout.addWidget(self.pause_button, 4, 0, 1, 3, QtCore.Qt.AlignmentFlag.AlignCenter)
         self.layout.setContentsMargins(0, 0, 0, 0)
         self.setLayout(self.layout)
 
@@ -80,6 +83,26 @@ class Task_plot(QtWidgets.QWidget):
             self.layout.setRowStretch(0, int(states_fraction * 100))  # States plot
             self.layout.setRowStretch(1, int(events_fraction * 100))  # Events plot
             self.layout.setRowStretch(2, 0)  # No analog plot
+        self.hide_hygrostat()
+
+    def hygrostat_start(self, session):
+        """Plot the readings of a run's hygrostat unit (a hygrostat_logger.Session) under the other plots."""
+        if not session.plot_names:
+            return self.hide_hygrostat()
+        try:
+            self.hygrostat_plot.run_start(session)
+        except Exception:
+            logging.exception("Hygrostat plot")
+            return self.hide_hygrostat()
+        self.events_plot.axis.getAxis("bottom").setLabel("")
+        self.analog_plot.axis.getAxis("bottom").setLabel("")
+        self.layout.setRowStretch(3, 25 * len(session.plot_names))
+
+    def hide_hygrostat(self):
+        self.hygrostat_plot.hide()
+        self.layout.setRowStretch(3, 0)
+        bottom_plot = self.analog_plot if self.analog_plot.inputs else self.events_plot
+        bottom_plot.axis.getAxis("bottom").setLabel("Time (seconds)")
 
     def run_start(self, recording):
         self.pause_button.setChecked(False)
@@ -95,6 +118,7 @@ class Task_plot(QtWidgets.QWidget):
     def run_stop(self):
         self.pause_button.setEnabled(False)
         self.run_clock.run_stop()
+        self.hygrostat_plot.run_stop()
 
     def process_data(self, new_data):
         """Store new data from board."""
@@ -109,6 +133,7 @@ class Task_plot(QtWidgets.QWidget):
             self.states_plot.update(run_time)
             self.events_plot.update(run_time)
             self.analog_plot.update(run_time)
+            self.hygrostat_plot.update()
             self.run_clock.update(run_time)
 
     def update_pause_btn_text(self):
@@ -285,6 +310,90 @@ class Analog_plot:
             return  # State machine may not have analog inputs.
         for ID in self.inputs.keys():
             self.plots[ID].setData(x=self.data[ID][:, 0] - run_time, y=self.data[ID][:, 1])
+
+
+# Hygrostat_plot --------------------------------------------------------
+
+
+class Hygrostat_plot:
+    """Readings of a run's hygrostat unit from the Teensy's serial output, one plot per column,
+    each labelled with its latest value (see source/communication/hygrostat_logger.py)."""
+
+    def __init__(self, parent=None):
+        self.task_plot = parent
+        self.widget = QtWidgets.QWidget()
+        self.layout = QtWidgets.QVBoxLayout(self.widget)
+        self.layout.setContentsMargins(0, 0, 0, 0)
+        self.widget.setVisible(False)
+        self.session = None
+        self.names = []  # Plotted columns.
+        self.axes, self.curves, self.labels = [], [], []
+        self.last_draw = 0
+
+    def run_start(self, session):
+        if session.plot_names != self.names:
+            self.make_plots(session.plot_names)
+        for curve in self.curves:
+            curve.setData(x=[], y=[])
+        self.session = session
+        self.widget.setVisible(True)
+        self.update(force=True)
+
+    def make_plots(self, names):
+        for axis in self.axes:
+            self.layout.removeWidget(axis)
+            axis.setParent(None)
+            axis.deleteLater()
+        self.names = list(names)
+        self.axes, self.curves, self.labels = [], [], []
+        for i, name in enumerate(self.names):
+            axis = pg.PlotWidget()
+            axis.showAxis("right")
+            axis.hideAxis("left")
+            axis.setMouseEnabled(x=True, y=False)
+            axis.showGrid(x=True, alpha=0.75)
+            axis.setLimits(xMax=0)
+            axis.setXLink(self.task_plot.states_plot.axis)
+            axis.setClipToView(True)
+            axis.setDownsampling(auto=True, mode="peak")
+            if hasattr(self.task_plot, "axiswidth"):
+                axis.getAxis("right").setWidth(self.task_plot.axiswidth)
+            label = pg.TextItem(text=name)
+            axis.getViewBox().addItem(label, ignoreBounds=True)
+            label.setParentItem(axis.getViewBox())
+            label.setPos(10, -5)
+            self.curves.append(axis.plot(pen=pg.mkPen(pg.intColor(i, len(self.names)))))
+            self.labels.append(label)
+            self.axes.append(axis)
+            self.layout.addWidget(axis)
+        self.axes[-1].getAxis("bottom").setLabel("Time (seconds)")
+
+    def update(self, force=False):
+        """Redraw at most every 50 ms."""
+        if self.session is None or (not force and time.time() - self.last_draw < 0.05):
+            return
+        self.last_draw = time.time()
+        try:
+            t, values = self.session.plot_data()
+            texts = list(self.names)
+            if len(t):  # Latest values, and the ambient readings on the first plot.
+                texts = [f"{name}  {value:.1f}" for name, value in zip(self.names, values[-1])]
+                ambient = zip(self.session.text_names, values[-1, len(self.names) :])
+                texts[0] += "".join(f"    {name}  {value:.1f}" for name, value in ambient)
+            for i, (curve, label, text) in enumerate(zip(self.curves, self.labels, texts)):
+                curve.setData(x=t, y=values[:, i])
+                label.setText(text)
+        except Exception:  # Never let the plot stop the run.
+            logging.exception("Hygrostat plot")
+            self.session = None
+
+    def run_stop(self):
+        self.update(force=True)
+        self.session = None
+
+    def hide(self):
+        self.session = None
+        self.widget.setVisible(False)
 
 
 # -----------------------------------------------------
