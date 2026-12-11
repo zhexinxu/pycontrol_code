@@ -415,8 +415,11 @@ class Run_task_tab(QtWidgets.QWidget):
             user_module_name = f"api_classes.{API_name}"
             user_module = importlib.import_module(user_module_name)
             importlib.reload(user_module)
-        except ModuleNotFoundError:
-            self.print_to_log(f"\nCould not find user API module: {user_module_name}")
+        except ModuleNotFoundError as e:
+            self.print_to_log(f"\nCould not find user API module: {user_module_name} ({e})")
+            return
+        except Exception as e:  # E.g. a syntax error in the API file: run the task without the API.
+            self.print_to_log(f"\nCould not load user API module {user_module_name}: {type(e).__name__}: {e}")
             return
         if not hasattr(user_module, API_name):
             self.print_to_log(f'\nCould not find user API class "{API_name}" in {user_module_name}')
