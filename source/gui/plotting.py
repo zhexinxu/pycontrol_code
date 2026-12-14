@@ -5,7 +5,6 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtGui, QtWidgets, QtCore
 from source.gui.settings import get_setting
-from source.gui.utility import detachableTabWidget
 from source.communication.pycboard import MsgType
 
 # ----------------------------------------------------------------------------------------
@@ -379,13 +378,26 @@ class Hygrostat_plot:
             if len(t):  # Latest values, and the ambient readings on the first plot.
                 texts = [f"{name}  {value:.1f}" for name, value in zip(self.names, values[-1])]
                 ambient = zip(self.session.text_names, values[-1, len(self.names) :])
-                texts[0] += "".join(f"    {name}  {value:.1f}" for name, value in ambient)
+                ambient = [f"{name}  {value:.1f}" for name, value in ambient]
+                if ambient:  # After the unit's reading, or if the plot is too narrow for that, on a
+                    # line of their own, or on a line each.
+                    for after_unit, between in (("    ", "    "), ("\n", "    "), ("\n", "\n")):
+                        text = texts[0] + after_unit + between.join(ambient)
+                        if all(self.fits(line) for line in text.split("\n")):
+                            break
+                    texts[0] = text
             for i, (curve, label, text) in enumerate(zip(self.curves, self.labels, texts)):
                 curve.setData(x=t, y=values[:, i])
                 label.setText(text)
         except Exception:  # Never let the plot stop the run.
             logging.exception("Hygrostat plot")
             self.session = None
+
+    def fits(self, text):
+        """Whether a line of text fits in the first plot, where its label is."""
+        label = self.labels[0]
+        width = QtGui.QFontMetricsF(label.textItem.font()).horizontalAdvance(text)
+        return label.pos().x() + width + 10 < self.axes[0].getViewBox().width()
 
     def run_stop(self):
         self.update(force=True)
@@ -431,26 +443,67 @@ class Run_clock:
 
 
 class Experiment_plot(QtWidgets.QMainWindow):
-    """Window for plotting data during experiment run where each subjects plots
-    are displayed in a seperate tab."""
+    """Window for plotting data during experiment run where the plots of all subjects
+    are displayed side by side, one column per subject in order of setup."""
+
+    min_column_width = 400  # Columns narrower than this (pixels) on 2/3 of the screen: use the full screen.
 
     def __init__(self, parent=None):
         super(QtWidgets.QWidget, self).__init__(parent)
         self.setWindowTitle("Experiment plot")
-        self.setGeometry(720, 30, 700, 800)  # Left, top, width, height.
-        self.subject_tabs = detachableTabWidget(self)
-        self.setCentralWidget(self.subject_tabs)
+        self.columns = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal, self)  # Drag a border to resize.
+        self.columns.setChildrenCollapsible(False)
+        self.setCentralWidget(self.columns)
         self.subject_plots = {}
         self.running_subjects = []
+        self.update_turn = 0  # Which of the visible running subjects had its plots updated last.
 
     def setup_experiment(self, experiment):
-        """Create task plotters in seperate tabs for each subject."""
+        """Create task plotters in seperate columns for each subject."""
         subject_dict = experiment.subjects
         subjects = list(experiment.subjects.keys())
         subjects.sort(key=lambda s: experiment.subjects[s]["setup"])
         for subject in subjects:
-            self.subject_plots[subject] = Task_plot(self)
-            self.subject_tabs.addTab(self.subject_plots[subject], f"{subject_dict[subject]['setup']} : {subject}")
+            column = QtWidgets.QWidget()
+            column_layout = QtWidgets.QVBoxLayout(column)
+            column_layout.setContentsMargins(4, 4, 4, 4)
+            title = QtWidgets.QLabel(f"{subject_dict[subject]['setup']} : {subject}")
+            title.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            title_font = title.font()
+            title_font.setBold(True)
+            title.setFont(title_font)
+            self.subject_plots[subject] = Task_plot(column)
+            column_layout.addWidget(title)
+            column_layout.addWidget(self.subject_plots[subject])
+            self.columns.addWidget(column)
+        self.fit_to_screen()
+
+    def fit_to_screen(self, side_window=None, side_min_width=0):
+        """Size the window to the full height of the screen and 2/3 of its width, at the right
+        of the screen, or to the full screen if the columns would otherwise be narrower than
+        min_column_width, and give the columns equal widths.
+
+        side_window: a window to show beside this one (e.g. the figure of a user API). It is put
+        at the left of the screen with 1/3 of the screen's width, or if the columns would
+        otherwise be narrower than min_column_width, with 1/4 of it but not less than
+        side_min_width pixels (up to 1/3 of the screen), and this window gets the rest."""
+        screen = self.parent().screen() if self.parent() else QtGui.QGuiApplication.primaryScreen()
+        area = screen.availableGeometry()
+        n_columns = max(1, self.columns.count())
+        title_bar = 30  # Space left above a window for its title bar.
+        top, height = area.top() + title_bar, area.height() - title_bar
+        if side_window is None:
+            width = area.width() * 2 // 3
+            if width < n_columns * self.min_column_width:
+                width = area.width()
+        else:
+            side_width = area.width() // 3
+            if area.width() - side_width < n_columns * self.min_column_width:
+                side_width = max(area.width() // 4, min(side_min_width, side_width))
+            width = area.width() - side_width
+            side_window.setGeometry(area.left(), top, side_width, height)
+        self.setGeometry(area.right() + 1 - width, top, width, height)
+        self.columns.setSizes([width] * n_columns)
 
     def set_state_machine(self, sm_info):
         """Provide the task plotters with the state machine info."""
@@ -465,16 +518,18 @@ class Experiment_plot(QtWidgets.QMainWindow):
         self.running_subjects.remove(subject)
 
     def close_experiment(self):
-        """Remove and delete all subject plot tabs."""
+        """Remove and delete all subject plot columns."""
         for subject_plot in self.subject_plots.values():
-            subject_plot.setParent(None)
-            subject_plot.deleteLater()
-        self.subject_tabs.closeDetachedTabs()
+            column = subject_plot.parent()
+            column.setParent(None)
+            column.deleteLater()
         self.subject_plots.clear()
         self.close()
 
     def update(self):
-        """Update the plots of the active tab."""
-        for subject in self.running_subjects:
-            if not self.subject_plots[subject].visibleRegion().isEmpty():
-                self.subject_plots[subject].update()
+        """Update the plots of one running subject whose plots are visible, taking them in turn
+        on successive calls so the time spent plotting does not grow with the number of subjects."""
+        visible = [s for s in self.running_subjects if not self.subject_plots[s].visibleRegion().isEmpty()]
+        if visible:
+            self.update_turn = (self.update_turn + 1) % len(visible)
+            self.subject_plots[visible[self.update_turn]].update()
