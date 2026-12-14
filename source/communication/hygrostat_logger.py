@@ -37,7 +37,11 @@ import serial
 
 CONFIG_PATH = os.path.join("config", "hygrostat.json")
 BAUDRATE = 115200
-HEADER_TIMEOUT = 1.5  # Seconds to wait for the Teensy to send its header.
+# Seconds to wait for the Teensy to send its header. The Teensy prints nothing for about 0.9 s
+# after each setup's pyboard resets its unit, which they all do when an experiment is loaded
+# (3.6 s for 4 setups), so a run started straight after loading has to wait that out.
+HEADER_TIMEOUT = 6
+HEADER_RETRY = 10  # Seconds after a header did not arrive before the Teensy is asked again.
 CLOCK_EVERY = 250  # Lines per row of the serialclock file.
 PLOT_BIN = 20  # Milliseconds of lines averaged into one plotted point.
 PLOT_HISTORY = 600  # Seconds of plotted points kept.
@@ -45,6 +49,7 @@ FLUSH_INTERVAL = 1  # Seconds between file flushes.
 
 _readers = {}  # {serial port: _Reader}
 _readers_lock = threading.Lock()
+_no_header = {}  # {serial port: time its header last failed to arrive}
 
 
 def start(setup_name, data_file_path, print_func):
@@ -65,6 +70,9 @@ def start(setup_name, data_file_path, print_func):
         with _readers_lock:
             reader = _readers.get(port)
             if reader is None or reader.error:
+                if time.time() - _no_header.get(port, -HEADER_RETRY) < HEADER_RETRY:
+                    # A Teensy that does not answer must not hold up each run of a Start all in turn.
+                    raise IOError(f"no header from {port} a moment ago, not asked again yet")
                 reader = _readers[port] = _Reader(port)
             try:
                 same_unit = any(s.unit == unit for s in reader.sessions)
@@ -235,6 +243,7 @@ class _Reader:
                 text = line.decode("ascii", "replace").strip()
                 if text.startswith("time,"):
                     return text.split(","), buffer
+        _no_header[self.port] = time.time()
         raise IOError(f"no header from {self.port} within {HEADER_TIMEOUT} s")
 
     def run(self):
@@ -263,7 +272,7 @@ class _Reader:
                     raise ValueError
                 t = int(fields[0])
             except ValueError:
-                if text:
+                if text and not text.startswith("time,"):  # Not the header again (it was asked for more than once).
                     skipped.append(text)
                 continue
             rows.append((fields, t))
