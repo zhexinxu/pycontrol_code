@@ -24,6 +24,11 @@ class Frame_logger(hw.IO_object):
         self.pin = pyb.Pin(pin, pyb.Pin.IN, pull=pull)
         self.rising_event = rising_event
         self.decimate = decimate
+        # Created here, not in the ISR: the interrupt is enabled before _run_start is first called,
+        # and an ISR cannot allocate memory, so a pulse arriving in between raised MemoryError in
+        # the ISR, on which micropython disables the interrupt for good.
+        self.decimate_counter = -1
+        self.interrupt_timestamp = 0
         hw.assign_ID(self)
 
     def _initialise(self):
