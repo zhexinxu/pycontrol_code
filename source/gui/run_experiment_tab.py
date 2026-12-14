@@ -536,6 +536,8 @@ class Subjectbox(QtWidgets.QGroupBox):
 
     def stop_task(self):
         """Called to stop task or if task stops automatically."""
+        if self.state == "post_run":
+            return  # Already stopped: a Stop click can be handled while update() prints to the log.
         if self.board.framework_running:
             self.board.stop_framework()
             time.sleep(0.05)
