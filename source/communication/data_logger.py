@@ -96,6 +96,42 @@ class Data_logger:
             analog_writer.close_files()
         self.analog_writers = {}
 
+    def add_run_end_variable(self, name, value):
+        """After a run, add a variable to those the board printed when the run ended: a new field
+        at the end of the 'variable run_end' row of the run's data file. Nothing else in the file
+        is changed. If the file has no such row (e.g. the run ended with an error) a 'variable
+        user_set' row holding only this variable is appended to the file instead.
+        Returns whether the variable went into the run_end row."""
+        if self.data_file or not self.file_path:
+            raise ValueError("No data file of a finished run to add the variable to.")
+        field = f"{json.dumps(name)}: {json.dumps(value)}".encode("utf-8")
+        marker = b"\tvariable\trun_end\t"
+        with open(self.file_path, "r+b") as data_file:
+            data = data_file.read()
+            start = data.rfind(marker) + len(marker)  # Start of the variables in the last run_end row.
+            end = data.find(b"\n", start)
+            if end < 0:
+                end = len(data)
+            try:
+                variables = json.loads(data[start:end]) if start >= len(marker) else None
+            except ValueError:
+                variables = None
+            if not isinstance(variables, dict):  # No run_end row to add it to.
+                row = self.tsv_row_str("variable", self.board.timestamp, "user_set", "{" + field.decode("utf-8") + "}")
+                data_file.write((b"" if data.endswith(b"\n") or not data else b"\n") + row.encode("utf-8"))
+                return False
+            content = data[start:end].rstrip()
+            end = start + len(content)
+            if name in variables:  # Added before: write the variables again with the new value.
+                variables[name] = value
+                content = json.dumps(variables).encode("utf-8")
+            else:  # Put it before the closing bracket, leaving what the board printed as it is.
+                content = content[:-1].rstrip() + (b", " if variables else b"") + field + b"}"
+            data_file.seek(start)
+            data_file.write(content + data[end:])
+            data_file.truncate()
+            return True
+
     def process_data(self, new_data):
         """If data_file is open new data is written to file.  If print_func is specified
         human readable data strings are passed to it."""

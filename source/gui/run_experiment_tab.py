@@ -12,7 +12,7 @@ from source.communication.pycboard import Pycboard, PyboardError
 from source.communication import hygrostat_logger
 from source.gui.settings import get_setting, user_folder
 from source.gui.plotting import Experiment_plot
-from source.gui.dialogs import Controls_dialog, Summary_variables_dialog
+from source.gui.dialogs import Controls_dialog, Summary_variables_dialog, Total_reward_dialog
 from source.gui.utility import variable_constants, TaskInfo, parallel_call
 from source.gui.custom_controls_dialog import Custom_controls_dialog, Custom_gui
 from source.gui.hardware_variables_dialog import set_hardware_variables
@@ -159,7 +159,8 @@ class Run_experiment_tab(QtWidgets.QWidget):
     def startstopclose_all(self):
         """Called when startstopclose_all_button is clicked."""
         if self.startstopclose_all_button.text() == "Close exp.":
-            self.close_experiment()
+            if self.save_total_rewards():
+                self.close_experiment()
         elif self.startstopclose_all_button.text() == "Start all":
             for box in self.subjectboxes:
                 if box.state == "pre_run":
@@ -225,6 +226,32 @@ class Run_experiment_tab(QtWidgets.QWidget):
             return True
         else:
             return False
+
+    def save_total_rewards(self):
+        """Ask for the total reward each subject took (mL) and add it to the variables at the end
+        of the subject's data file as total_reward_mL. Returns whether to go on and close the
+        experiment: False if the dialog was cancelled or a value could not be saved."""
+        boxes = [box for box in self.subjectboxes if box.state == "post_run" and box.board.data_logger.file_path]
+        if not boxes:  # No subject was run, e.g. the experiment's setup failed.
+            return True
+        dialog = Total_reward_dialog(self, [f"{box.setup_name} : {box.subject}" for box in boxes])
+        if not dialog.exec():
+            return False
+        not_saved = []
+        for box, volume in zip(boxes, dialog.volumes()):
+            if volume is not None:
+                try:
+                    box.board.data_logger.add_run_end_variable("total_reward_mL", volume)
+                except (OSError, ValueError) as e:
+                    not_saved.append(f"{box.subject}: {e}")
+        if not_saved:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Total reward",
+                "Total reward not saved for:\n\n" + "\n".join(not_saved) + "\n\nThe experiment has not been closed.",
+                QtWidgets.QMessageBox.StandardButton.Ok,
+            )
+        return not not_saved
 
     def close_experiment(self):
         """Close the Run_experiment_tab and return to Setup_experiment_tab."""

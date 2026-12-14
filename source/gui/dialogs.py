@@ -211,6 +211,89 @@ class Summary_variables_dialog(QtWidgets.QDialog):
         clipboard.setText(clip_string)
 
 
+# Total reward dialog. ---------------------------------------------------------------
+
+
+class Total_reward_dialog(QtWidgets.QDialog):
+    """Dialog shown when an experiment is closed, for entering the total reward each subject
+    took in mL. If it is accepted, volumes() gives the values in the order of the subjects,
+    with None for a subject whose box was left empty."""
+
+    max_volume = 100  # mL. A larger value is taken to be a typing mistake.
+
+    def __init__(self, parent, subject_names):
+        super(QtWidgets.QDialog, self).__init__(parent)
+        self.setWindowTitle("Total reward")
+
+        self.label = QtWidgets.QLabel(
+            "Total reward taken by each subject, in mL.\nLeave a box empty to save nothing for that subject."
+        )
+        self.grid_layout = QtWidgets.QGridLayout()
+        self.volume_edits = []
+        for row, subject_name in enumerate(subject_names):
+            volume_edit = QtWidgets.QLineEdit()
+            volume_edit.setFixedWidth(80)
+            volume_edit.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight)
+            volume_edit.textChanged.connect(lambda text, edit=volume_edit: edit.setStyleSheet(""))
+            self.grid_layout.addWidget(QtWidgets.QLabel(subject_name), row, 0)
+            self.grid_layout.addWidget(volume_edit, row, 1)
+            self.grid_layout.addWidget(QtWidgets.QLabel("mL"), row, 2)
+            self.volume_edits.append(volume_edit)
+        self.buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel
+        )
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+
+        self.Vlayout = QtWidgets.QVBoxLayout(self)
+        self.Vlayout.addWidget(self.label)
+        self.Vlayout.addLayout(self.grid_layout)
+        self.Vlayout.addWidget(self.buttons)
+        self.volume_edits[0].setFocus()
+
+    def volume(self, volume_edit):
+        """The volume in a box, None if the box is empty. Raises ValueError if it is not a volume."""
+        text = volume_edit.text().strip().replace(",", ".")
+        if not text:
+            return None
+        volume = float(text)
+        if not 0 <= volume <= self.max_volume:  # Also not if it is nan.
+            raise ValueError(f"{text} is not a volume between 0 and {self.max_volume} mL")
+        return abs(volume)  # abs: "-0" is 0.
+
+    def volumes(self):
+        return [self.volume(volume_edit) for volume_edit in self.volume_edits]
+
+    def accept(self):
+        """Close the dialog if every box is empty or holds a volume, otherwise mark the boxes that do not."""
+        invalid = []
+        for volume_edit in self.volume_edits:
+            try:
+                self.volume(volume_edit)
+            except ValueError:
+                volume_edit.setStyleSheet("border: 1px solid red;")
+                invalid.append(volume_edit)
+        if invalid:
+            invalid[0].setFocus()
+            invalid[0].selectAll()
+        else:
+            super().accept()
+
+    def keyPressEvent(self, event):
+        """Enter in a box moves on to the next empty box, and closes the dialog only once no box is
+        empty, so that the dialog is not closed half filled by accident (OK closes it as it is)."""
+        enter_keys = (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter)
+        if event.key() in enter_keys and self.focusWidget() in self.volume_edits:
+            i = self.volume_edits.index(self.focusWidget())
+            empty = [edit for edit in self.volume_edits[i + 1 :] + self.volume_edits[: i + 1] if not edit.text().strip()]
+            if empty:
+                empty[0].setFocus()
+            else:
+                self.accept()
+        else:
+            super().keyPressEvent(event)
+
+
 # Invalid experiment dialog. ---------------------------------------------------------
 
 
