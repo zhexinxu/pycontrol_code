@@ -1,13 +1,16 @@
 from source.gui.api import Api
+from source.gui import psychometric_window
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 import numpy as np
 from datetime import datetime
 import psignifit as ps
-import psignifit.psigniplot as psp
 
 # online psychometric curve with nested conditions (eg flowrate)
+# All animals' curves are in one window, a panel each (see source/gui/psychometric_window.py).
 class online_psychometric_curve_nested(Api):
+    legend_width = 200  # pixels beside the panel's axes, for the legend
+
     def __init__(self):
         super().__init__()
 
@@ -27,8 +30,10 @@ class online_psychometric_curve_nested(Api):
         self.file_path = None
         self.acc = 0
         self.last_trial = None  # trial number of the last trial seen
-        self.redraw = False     # new data since the last redraw
+        self.fits = []          # (cond_val, color, fit result, PSE, JND) once the run has stopped
         self.reported = set()   # errors already shown in the log
+
+        psychometric_window.new_api(self)
 
     def _report(self, where, error):
         """An error here must not stop the run. print() goes to the console, which is usually
@@ -42,22 +47,21 @@ class online_psychometric_curve_nested(Api):
             except Exception:
                 pass
 
-    def _style_axes(self):
+    def _style_axes(self, ax):
         """Black background, white ticks / labels / spines (clearing the axes resets them)."""
-        self.fig.patch.set_facecolor('black')
-        self.ax.set_facecolor('black')
+        ax.set_facecolor('black')
 
-        self.ax.tick_params(colors='white')
-        for spine in self.ax.spines.values():
+        ax.tick_params(colors='white')
+        for spine in ax.spines.values():
             spine.set_color('white')
 
-        self.ax.xaxis.label.set_color('white')
-        self.ax.yaxis.label.set_color('white')
-        self.ax.title.set_color('white')
+        ax.xaxis.label.set_color('white')
+        ax.yaxis.label.set_color('white')
+        ax.title.set_color('white')
 
-        self.ax.set_xlabel(self.x_var)
-        self.ax.set_ylabel('P(moist choice)')
-        self.ax.set_ylim(-0.05, 1.05)
+        ax.set_xlabel(self.x_var)
+        ax.set_ylabel('P(moist choice)')
+        ax.set_ylim(-0.05, 1.05)
 
     def _conditions(self):
         """(condition value, color) in ascending order of the condition, blue to red."""
@@ -71,14 +75,14 @@ class online_psychometric_curve_nested(Api):
     def _label(self, cond_val):
         return f'{cond_val:g}' if isinstance(cond_val, (int, float)) else str(cond_val)
 
-    def _legend(self, handles):
+    def _legend(self, ax, handles):
         """Legend to the right of the axes, so it never covers the data."""
         if len(handles) == 0:
             return
-        leg = self.ax.legend(
+        leg = ax.legend(
             handles=handles, title=self.cond_var if self.cond_var else None,
             loc='upper left', bbox_to_anchor=(1.02, 1.0), borderaxespad=0,
-            frameon=False, fontsize=9
+            frameon=False, fontsize=8
         )
         for text in leg.get_texts():
             text.set_color('white')
@@ -87,22 +91,12 @@ class online_psychometric_curve_nested(Api):
     # runs at the start of session
     def run_start(self):
         try:
-            plt.ion()  # interactive mode so we can update without blocking
-
-            self.fig, self.ax = plt.subplots(figsize=(8, 4.8))
-            self.fig.subplots_adjust(right=0.68)  # room for the legend
-
-            try:
-                self.fig.canvas.manager.set_window_title('Online psychometric curve')
-            except Exception:
-                pass
-
             # Reset per-condition data and accuracy
             self.cond_data = {}
             self.cond_var = ''
             self.acc = 0
             self.last_trial = None
-            self.redraw = False
+            self.fits = []
 
             self.subject_ID = self.board.data_logger.subject_ID
 
@@ -120,12 +114,8 @@ class online_psychometric_curve_nested(Api):
             self.title_str = (self.subject_ID if self.subject_ID is not None else '') + \
                                 datetime.now().strftime(' %Y-%m-%d')
 
-            self._style_axes()
-            self.ax.set_title(self.title_str)
-
-            self.fig.canvas.draw()
-            self.fig.canvas.flush_events()
-            plt.show(block=False)
+            # a panel in the window shared by all animals, which calls draw_panel() to fill it
+            psychometric_window.start(self, legend_width=self.legend_width)
 
         except Exception as e:
             self._report('run_start()', e)
@@ -167,60 +157,61 @@ class online_psychometric_curve_nested(Api):
         except Exception as e:
             self._report('_update_internal_counts()', e)
 
-    def plot_update(self):
+    def draw_panel(self, ax):
         """
-        Recompute proportion and error bars and update the figure.
-        One curve per unique cond_var value.
-        Called every plot update (10 ms by default), so only redraw after a new trial.
+        Draw the curves on ax, one per unique cond_var value: the fits once the run has
+        stopped, before that the proportions and their error bars.
+        Called by psychometric_window: for this animal's panel after each changed(),
+        and for the PDF.
         """
-        if not hasattr(self, 'fig'):
-            return
+        ax.clear()
+        handles = []
+        total_n = sum(sum(cd['n_trials']) for cd in self.cond_data.values())
+        acc = self.acc if self.acc is not None else 0.0
+        title = self.title_str
 
-        try:
-            if self.redraw and len(self.cond_data) > 0:
-                self.redraw = False
-
-                self.ax.clear()
-                self._style_axes()
-
-                # total trials across all conditions (for title)
-                total_n = 0
-                handles = []
-
-                for cond_val, color in self._conditions():
-                    cd = self.cond_data[cond_val]
-                    if len(cd['x_vals']) == 0:
-                        continue
-
-                    x = np.array(cd['x_vals'], dtype=float)
-                    n = np.array(cd['n_trials'], dtype=float)
-                    k_moist = np.array(cd['x_cnts'], dtype=float)
-
-                    p_moist = k_moist / n
-                    se = np.sqrt(p_moist * (1.0 - p_moist) / n)
-                    total_n += n.sum()
-
-                    handles.append(self.ax.errorbar(
-                        x, p_moist, yerr=se,
-                        fmt='-o',
-                        color=color,
-                        ecolor=color,
-                        capsize=0,
-                        label=f'{self._label(cond_val)}  (N = {int(n.sum())})'
-                    ))
-
-                acc = self.acc if self.acc is not None else 0.0
-                self.ax.set_title(
-                    f'{self.title_str} (N = {int(total_n)}, accuracy {acc:1.3f})'
+        if len(self.fits) > 0:
+            for cond_val, color, res, PSE, JND in self.fits:
+                psychometric_window.plot_fit(  # psignifit's plot_psychometric_function
+                    res,
+                    line_color=color,
+                    data_color=color,
+                    ax=ax,
+                    estimate_type='mean',
+                    plot_parameter=False
                 )
-                self._legend(handles)
+                handles.append(Line2D(
+                    [], [], color=color, marker='o', lw=2,
+                    label=f'{self._label(cond_val)}  (PSE {PSE:1.1f}, JND {JND:1.1f})'
+                ))
+            title = f'{self.title_str} \n(N = {int(total_n)}, accuracy {acc:1.2f})'
 
-                self.fig.canvas.draw()
+        elif total_n > 0:
+            for cond_val, color in self._conditions():
+                cd = self.cond_data[cond_val]
+                if len(cd['x_vals']) == 0:
+                    continue
 
-            self.fig.canvas.flush_events()
+                x = np.array(cd['x_vals'], dtype=float)
+                n = np.array(cd['n_trials'], dtype=float)
+                k_moist = np.array(cd['x_cnts'], dtype=float)
 
-        except Exception as e:
-            self._report('plot_update()', e)
+                p_moist = k_moist / n
+                se = np.sqrt(p_moist * (1.0 - p_moist) / n)
+
+                handles.append(ax.errorbar(
+                    x, p_moist, yerr=se,
+                    fmt='-o',
+                    color=color,
+                    ecolor=color,
+                    capsize=0,
+                    label=f'{self._label(cond_val)}  (N = {int(n.sum())})'
+                ))
+            title = f'{self.title_str} (N = {int(total_n)}, accuracy {acc:1.3f})'
+
+        self._style_axes(ax)  # after plotting: psignifit sets its own axis labels
+        ax.set_title(title)
+        self._legend(ax, handles)
 
     # this is called repeatedly during the session
     def process_data_user(self, data):
@@ -272,7 +263,7 @@ class online_psychometric_curve_nested(Api):
         err    = vars_dict[self.err_var]
         choice = vars_dict[self.choice_var]
         self.acc = vars_dict['overall_ave_correct'] if 'overall_ave_correct' in vars_dict else None
-        self.redraw = True  # plot_update() redraws
+        psychometric_window.changed(self)  # the window redraws this animal's panel
 
         # get condition value (e.g. flowrate); if missing, use a default label
         if self.cond_var == '' and vars_dict.get('nested_var'):
@@ -300,7 +291,7 @@ class online_psychometric_curve_nested(Api):
     def run_stop(self):
         # Fit and save separate psychometric functions per condition
         try:
-            if hasattr(self, 'fig') and self.subject_ID is not None and self.file_path is not None:
+            if self.subject_ID is not None and self.file_path is not None:
                 fits = []
 
                 for cond_val, color in self._conditions():
@@ -351,43 +342,12 @@ class online_psychometric_curve_nested(Api):
 
                     fits.append((cond_val, color, res, PSE, JND))
 
-                # all fitted psychometrics in one figure (the online plot stays if nothing was fitted)
-                if len(fits) > 0:
-                    self.ax.clear()
+                # all fitted psychometrics in the panel (the online plot stays if nothing was fitted)
+                self.fits = fits
+                psychometric_window.changed(self)
 
-                    handles = []
-                    for cond_val, color, res, PSE, JND in fits:
-                        psp.plot_psychometric_function(
-                            res,
-                            line_color=color,
-                            data_color=color,
-                            ax=self.ax,
-                            estimate_type='mean',
-                            plot_parameter=False
-                        )
-                        handles.append(Line2D(
-                            [], [], color=color, marker='o', lw=2,
-                            label=f'{self._label(cond_val)}  (PSE {PSE:1.1f}, JND {JND:1.1f})'
-                        ))
-
-                    self._style_axes()  # after plotting: psignifit sets its own axis labels
-
-                    total_n = sum(sum(cd['n_trials']) for cd in self.cond_data.values())
-                    acc = self.acc if self.acc is not None else 0.0
-                    self.ax.set_title(
-                        f'{self.title_str} \n'
-                        f'(N = {int(total_n)}, accuracy {acc:1.2f})'
-                    )
-                    self._legend(handles)
-
-                    self.fig.canvas.draw()
-                    self.fig.canvas.flush_events()
-
-                # save PDF
-                self.fig.savefig(self.file_path)
-
-                # Optionally close at end
-                # plt.close(self.fig)
+                # save PDF: this animal's curves as a figure of their own
+                psychometric_window.save(self, self.file_path, right=0.68)  # room for the legend
 
         except Exception as e:
             self._report('run_stop()', e)

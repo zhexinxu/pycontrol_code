@@ -1,11 +1,11 @@
 import random
 from source.gui.api import Api
-import matplotlib.pyplot as plt
+from source.gui import psychometric_window
 import numpy as np
 from datetime import datetime
 import psignifit as ps
-import psignifit.psigniplot as psp
 
+# All animals' curves are in one window, a panel each (see source/gui/psychometric_window.py).
 class online_psychometric_curve(Api):
     def __init__(self):
         super().__init__()
@@ -23,44 +23,23 @@ class online_psychometric_curve(Api):
 
         self.subject_ID = None
         self.file_path = None
-        
+        self.acc = 0
+        self.fit = None  # (fit result, PSE, JND) once the run has stopped
+
+        psychometric_window.new_api(self)
+
     # runs at the start of session
     def run_start(self):
-        plt.ion()  # interactive mode so we can update without blocking
-
-        self.fig, self.ax = plt.subplots()
-
-        # Black background
-        self.fig.patch.set_facecolor('black')
-        self.ax.set_facecolor('black')
-
-        # White text / spines / ticks
-        self.ax.tick_params(colors='white')
-        for spine in self.ax.spines.values():
-            spine.set_color('white')
-
-        self.ax.xaxis.label.set_color('white')
-        self.ax.yaxis.label.set_color('white')
-        self.ax.title.set_color('white')
-
-        try:
-            self.fig.canvas.manager.set_window_title('Online psychometric curve')
-        except Exception:
-            pass
-
         self.x_vals = []
         self.x_cnts = []
         self.n_trials  = []
         self.acc = 0
-
-        self.ax.set_xlabel(self.x_var)
-        self.ax.set_ylabel('P(moist choice)')
-        self.ax.set_ylim(-0.05, 1.05)
+        self.fit = None
 
         self.subject_ID = self.board.data_logger.subject_ID
 
         # update moist side based on subject ID
-        if len(self.subject_ID) > 0:
+        if self.subject_ID and len(self.subject_ID) > 0:
             try:
                 self.moist_side = 'left' if int(self.subject_ID.split("_")[0][-1]) % 2 == 1 else 'right'
             except Exception:
@@ -73,11 +52,8 @@ class online_psychometric_curve(Api):
         self.title_str = (self.subject_ID if self.subject_ID is not None else '') + \
                             datetime.now().strftime(' %Y-%m-%d')
 
-        self.ax.set_title(self.title_str)
-
-        self.fig.canvas.draw()
-        self.fig.canvas.flush_events()
-        plt.show(block=False)
+        # a panel in the window shared by all animals, which calls draw_panel() to fill it
+        psychometric_window.start(self)
 
     def _update_internal_counts(self, x_val, moist_choice):
         """
@@ -102,14 +78,36 @@ class online_psychometric_curve(Api):
             self.n_trials  = list(np.array(self.n_trials)[order])
             self.x_cnts = list(np.array(self.x_cnts)[order])
 
-    def plot_update(self):
+    def draw_panel(self, ax):
         """
-        Recompute proportion and error bars and update the figure.
+        Draw the curve on ax: the fit once the run has stopped, before that the
+        proportions and their error bars.
+        Called by psychometric_window: for this animal's panel after each changed(),
+        and for the PDF.
         """
-        if len(self.x_vals) == 0:
-            return
+        ax.clear()
 
-        try:
+        # Black background, white ticks / labels / spines (clearing resets them)
+        ax.set_facecolor('black')
+
+        ax.tick_params(colors='white')
+        for spine in ax.spines.values():
+            spine.set_color('white')
+
+        ax.xaxis.label.set_color('white')
+        ax.yaxis.label.set_color('white')
+        ax.title.set_color('white')
+
+        acc = self.acc if self.acc is not None else 0.0
+        title = self.title_str
+
+        if self.fit is not None:
+            res, PSE, JND = self.fit
+            # psignifit's plot_psychometric_function
+            psychometric_window.plot_fit(res, line_color='w', data_color='C0', ax=ax, estimate_type='mean')
+            title = f'{self.title_str} \n(N = {sum(self.n_trials):g}, accuracy {acc:1.2f}, JND {JND:1.1f}, PSE {PSE:1.1f})'
+
+        elif len(self.x_vals) > 0:
             x = np.array(self.x_vals, dtype=float)
             n = np.array(self.n_trials, dtype=float)
             k_left = np.array(self.x_cnts, dtype=float)
@@ -119,40 +117,20 @@ class online_psychometric_curve(Api):
             # binomial standard error
             se = np.sqrt(p_left * (1.0 - p_left) / n)
 
-            self.ax.clear()
-
-            # Keep black background each redraw
-            self.ax.set_facecolor('black')
-            self.fig.patch.set_facecolor('black')
-
-            # White ticks / labels / spines again (clearing resets them)
-            self.ax.tick_params(colors='white')
-            for spine in self.ax.spines.values():
-                spine.set_color('white')
-
-            self.ax.xaxis.label.set_color('white')
-            self.ax.yaxis.label.set_color('white')
-            self.ax.title.set_color('white')
-
-            # Connect dots: line + markers, white on black
-            self.ax.errorbar(
+            # Connect dots: line + markers
+            ax.errorbar(
                 x, p_left, yerr=se,
                 fmt='-o',          # line + circle markers
                 color='C0',     # line + marker color
                 ecolor='C0',    # error bar color
                 capsize=0
             )
+            title = f'{self.title_str} (N = {int(n.sum())}, accuracy {acc:1.3f})'
 
-            self.ax.set_xlabel(self.x_var)
-            self.ax.set_ylabel('P(moist choice)')
-            self.ax.set_ylim(-0.05, 1.05)
-            self.ax.set_title(f'{self.title_str} (N = {int(n.sum())}, accuracy {self.acc:1.3f})')
-
-            self.fig.canvas.draw()
-            self.fig.canvas.flush_events()
-
-        except Exception as e:
-            print("Error in plot_update():", repr(e))
+        ax.set_xlabel(self.x_var)
+        ax.set_ylabel('P(moist choice)')
+        ax.set_ylim(-0.05, 1.05)
+        ax.set_title(title)
 
     # this is called repeatedly during the session
     def process_data_user(self, data):
@@ -182,6 +160,7 @@ class online_psychometric_curve(Api):
             err    = vars_dict[self.err_var]
             choice = vars_dict[self.choice_var]
             self.acc = vars_dict['overall_ave_correct'] if 'overall_ave_correct' in vars_dict else None
+            psychometric_window.changed(self)  # the window redraws this animal's panel
 
             # skip invalid / early-error trials
             if bool(err):
@@ -204,61 +183,36 @@ class online_psychometric_curve(Api):
             print("Error in process_data_user():", repr(e))
 
     def run_stop(self):
-        # Optionally save the final figure and close it at end of session
+        # Fit the psychometric function, show it in the panel and save it
         try:
-            if hasattr(self, 'fig'):
-                if self.subject_ID is not None:
-                    # fit psychometric function
-                    if sum(self.n_trials) > 5:
-                        # fitting
-                        data = np.column_stack((self.x_vals, self.x_cnts, self.n_trials))
-                        res = ps.psignifit(data, experiment_type='yes/no', sigmoid='gauss', debug=False, stimulus_range=[0,100])
+            if self.subject_ID is not None:
+                # fit psychometric function
+                if sum(self.n_trials) > 5:
+                    # fitting
+                    data = np.column_stack((self.x_vals, self.x_cnts, self.n_trials))
+                    res = ps.psignifit(data, experiment_type='yes/no', sigmoid='gauss', debug=False, stimulus_range=[0,100])
 
-                        # params
-                        PSE = res.threshold(0.5, unscaled=True)[0]
-                        JND = (res.threshold(0.75, unscaled=True)[0] - res.threshold(0.25, unscaled=True)[0]) / 2
+                    # params
+                    PSE = res.threshold(0.5, unscaled=True)[0]
+                    JND = (res.threshold(0.75, unscaled=True)[0] - res.threshold(0.25, unscaled=True)[0]) / 2
 
-                        print(f"PSE: {PSE: 1.3f}, JND: {JND: 1.3f}, lapses: {res.parameter_estimate['gamma']:1.3f}, {res.parameter_estimate['lambda']:1.3f}, eta: {res.parameter_estimate['eta']:1.3e}")
+                    print(f"PSE: {PSE: 1.3f}, JND: {JND: 1.3f}, lapses: {res.parameter_estimate['gamma']:1.3f}, {res.parameter_estimate['lambda']:1.3f}, eta: {res.parameter_estimate['eta']:1.3e}")
 
-                        # dump results in a npz file
-                        if self.subject_ID is not None:
-                            np.savez(self.file_path.replace('.pdf', '.npz'),
-                                    data=data,
-                                    parameter_estimate=res.parameter_estimate,
-                                    parameter_confidence_intervals=res.confidence_intervals,
-                                    PSE=PSE,
-                                    JND=JND)
-                        
-                        # clear figure
-                        self.ax.clear()
+                    # dump results in a npz file
+                    if self.subject_ID is not None:
+                        np.savez(self.file_path.replace('.pdf', '.npz'),
+                                data=data,
+                                parameter_estimate=res.parameter_estimate,
+                                parameter_confidence_intervals=res.confidence_intervals,
+                                PSE=PSE,
+                                JND=JND)
 
-                        # Keep black background each redraw
-                        self.ax.set_facecolor('black')
-                        self.fig.patch.set_facecolor('black')
+                    # the fit replaces the online curve in the panel
+                    self.fit = (res, PSE, JND)
+                    psychometric_window.changed(self)
 
-                        # White ticks / labels / spines again (clearing resets them)
-                        self.ax.tick_params(colors='white')
-                        for spine in self.ax.spines.values():
-                            spine.set_color('white')
-
-                        self.ax.xaxis.label.set_color('white')
-                        self.ax.yaxis.label.set_color('white')
-                        self.ax.title.set_color('white')
-
-                        # plot
-                        psp.plot_psychometric_function(res, line_color='w', data_color='C0', ax=self.ax, estimate_type='mean')
-
-                        self.ax.set_xlabel(self.x_var)
-                        self.ax.set_ylabel('P(moist choice)')
-                        self.ax.set_ylim(-0.05, 1.05)
-                        self.ax.set_title(f'{self.title_str} \n(N = {sum(self.n_trials):g}, accuracy {self.acc:1.2f}, JND {JND:1.1f}, PSE {PSE:1.1f})')
-
-                        self.fig.canvas.draw()
-                        self.fig.canvas.flush_events()
-
-                    self.fig.savefig(self.file_path)
-                
-                # plt.close(self.fig)
+                # save PDF: this animal's curve as a figure of its own
+                psychometric_window.save(self, self.file_path, figsize=(6.4, 4.8))
 
         except Exception as e:
             print("Error in online_psychometric_curve.run_stop():", repr(e))
