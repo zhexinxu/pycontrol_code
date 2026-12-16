@@ -348,7 +348,8 @@ class Hygrostat_plot:
             axis.deleteLater()
         self.names, self.scope = list(names), dict(scope)
         self.axes, self.curves, self.labels = [], [], []
-        for i, name in enumerate(self.names):
+        binned = [name for name in self.names if name not in self.scope]  # Same colours with or without the scope.
+        for name in self.names:
             axis = pg.PlotWidget()
             axis.showAxis("right")
             axis.hideAxis("left")
@@ -374,7 +375,7 @@ class Hygrostat_plot:
             if name in self.scope:  # The thermistor trace: white, a little thicker than the others.
                 pen = pg.mkPen("w", width=1.5)
             else:
-                pen = pg.mkPen(pg.intColor(i, len(self.names)))
+                pen = pg.mkPen(pg.intColor(binned.index(name), len(binned)))
             self.curves.append(axis.plot(pen=pen))
             self.labels.append(label)
             self.axes.append(axis)

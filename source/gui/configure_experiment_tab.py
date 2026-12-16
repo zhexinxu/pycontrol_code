@@ -437,15 +437,21 @@ class Configure_experiment_tab(QtWidgets.QWidget):
 
 
 class SubjectsTable(QtWidgets.QTableWidget):
-    """Table for specifying the setups and subjects used in experiment."""
+    """Table for specifying the setups and subjects used in experiment, and the subject the
+    hygrostat's thermistor is connected to, if any (Therm)."""
 
     def __init__(self, config_experiment_tab):
-        super(QtWidgets.QTableWidget, self).__init__(1, 4, parent=config_experiment_tab)
-        self.setHorizontalHeaderLabels(["Run", "Setup", "Subject", ""])
+        super(QtWidgets.QTableWidget, self).__init__(1, 5, parent=config_experiment_tab)
+        self.setHorizontalHeaderLabels(["Run", "Setup", "Subject", "Therm", ""])
+        self.horizontalHeaderItem(3).setToolTip(
+            "The subject the hygrostat's thermistor is connected to, if any. Only its hygrostat log\n"
+            "and plots get the thermistor's columns (therm, dac)."
+        )
         self.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         self.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.horizontalHeader().setSectionResizeMode(4, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         self.verticalHeader().setVisible(False)
         self.cellChanged.connect(self.cell_changed)
         self.all_setups = set([])
@@ -470,7 +476,7 @@ class SubjectsTable(QtWidgets.QTableWidget):
             self.update_subjects()
             self.config_experiment_tab.variables_table.update_available()
 
-    def add_subject(self, setup=None, subject=None, do_run=None):
+    def add_subject(self, setup=None, subject=None, do_run=None, therm=False):
         """Add row to table allowing extra subject to be specified."""
         setup_cbox = QtWidgets.QComboBox()
         setup_cbox.addItems(self.available_setups if self.available_setups else ["select setup"])
@@ -489,11 +495,15 @@ class SubjectsTable(QtWidgets.QTableWidget):
             run_checkbox.setChecked(True)  # new subjects are set to "Run" by default
         else:
             run_checkbox.setChecked(do_run)
+        therm_checkbox = TableCheckbox()
+        therm_checkbox.checkbox.toggled.connect(lambda checked: self.therm_toggled(therm_checkbox, checked))
         self.setCellWidget(self.num_subjects, 0, run_checkbox)
         self.setCellWidget(self.num_subjects, 1, setup_cbox)
-        self.setCellWidget(self.num_subjects, 3, remove_button)
+        self.setCellWidget(self.num_subjects, 3, therm_checkbox)
+        self.setCellWidget(self.num_subjects, 4, remove_button)
         self.insertRow(self.num_subjects + 1)
-        self.setCellWidget(self.num_subjects + 1, 3, add_button)
+        self.setCellWidget(self.num_subjects + 1, 4, add_button)
+        therm_checkbox.setChecked(bool(therm))
         if setup:
             cbox_set_item(setup_cbox, setup)
         if subject:
@@ -515,6 +525,14 @@ class SubjectsTable(QtWidgets.QTableWidget):
         self.update_subjects()
         null_resize(self)
 
+    def therm_toggled(self, therm_checkbox, checked):
+        """The thermistor is connected to one subject at most: ticking a subject's Therm box unticks the others."""
+        if checked:
+            for s in range(self.num_subjects):
+                other = self.cellWidget(s, 3)
+                if other is not therm_checkbox and other.isChecked():
+                    other.setChecked(False)
+
     def update_available_setups(self, i=None):
         """Update which setups are available for selection in dropdown menus."""
         selected_setups = set([str(self.cellWidget(s, 1).currentText()) for s in range(self.num_subjects)])
@@ -528,7 +546,8 @@ class SubjectsTable(QtWidgets.QTableWidget):
         self.subjects = [str(self.item(s, 2).text()) for s in range(self.num_subjects) if self.item(s, 2)]
 
     def get_subjects_dict(self, filtered=False):
-        """Return setups and subjects as a dictionary {subject:{'setup':setup,'run':run}}"""
+        """Return setups and subjects as a dictionary {subject:{'setup':setup,'run':run}}, with
+        'therm':True added for the subject the thermistor is connected to."""
         subjects_dict = {}
         for s in range(self.num_subjects):
             try:
@@ -537,11 +556,14 @@ class SubjectsTable(QtWidgets.QTableWidget):
                 return
             setup = str(self.cellWidget(s, 1).currentText())
             run = self.cellWidget(s, 0).isChecked()
+            entry = {"setup": setup, "run": run}
+            if self.cellWidget(s, 3).isChecked():  # Only if ticked: experiments saved before Therm read back unchanged.
+                entry["therm"] = True
             if filtered:
                 if run:
-                    subjects_dict[subject] = {"setup": setup, "run": run}  # add dict subject entry
+                    subjects_dict[subject] = entry  # add dict subject entry
             else:
-                subjects_dict[subject] = {"setup": setup, "run": run}  # add dict subject entry
+                subjects_dict[subject] = entry  # add dict subject entry
         return subjects_dict
 
     def set_from_dict(self, subjects_dict):
@@ -550,7 +572,7 @@ class SubjectsTable(QtWidgets.QTableWidget):
         for subject in subjects_dict:
             setup = subjects_dict[subject]["setup"]
             do_run = subjects_dict[subject]["run"]
-            self.add_subject(setup, subject, do_run)
+            self.add_subject(setup, subject, do_run, subjects_dict[subject].get("therm", False))
         self.update_available_setups()
         self.update_subjects()
 

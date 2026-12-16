@@ -543,7 +543,10 @@ class Subjectbox(QtWidgets.QGroupBox):
         ex = self.run_exp_tab.experiment
         self.print_to_log("\nStarting experiment.\n")
         self.board.data_logger.open_data_file(ex.data_dir, ex.name, self.setup_name, self.subject, datetime.now())
-        self.hygrostat = hygrostat_logger.start(self.setup_name, self.board.data_logger.file_path, self.print_to_log)
+        therm = ex.subjects[self.subject].get("therm", False)  # Whether the thermistor is connected to the subject.
+        self.hygrostat = hygrostat_logger.start(
+            self.setup_name, self.board.data_logger.file_path, self.print_to_log, therm
+        )
         if self.hygrostat:
             self.run_exp_tab.experiment_plot.subject_plots[self.subject].hygrostat_start(self.hygrostat)
         self.board.start_framework()

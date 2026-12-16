@@ -21,11 +21,14 @@ the setup's unit, in the format the recording notebooks write:
 
 `time` is the Teensy's clock (ms) and host_time is the computer's (time.time(), s). The Teensy's
 random sync bit also goes to the pyboard (teensy_sync events), which aligns the lines with the
-session's events. "plot" lists the columns drawn under the task plots: "RH" and "flow" stand for
-the unit's own columns (RH2, flow2), other names such as "therm" are used as they are. Columns are
-drawn as 20 ms means on the task plots' time axis, except "therm", which is drawn the way the
+session's events. The thermistor's columns (therm, and dac, its amplifier's DAC voltage) are kept
+only for the subject the thermistor is connected to, ticked under Therm in the Experiments tab's
+subjects table or in the Run task tab; the other subjects' files go without them
+(time,RH0,flow0,...). "plot" lists the columns drawn under the task plots: "RH" and "flow" stand
+for the unit's own columns (RH2, flow2), other names such as "therm" are used as they are. Columns
+are drawn as 20 ms means on the task plots' time axis, except "therm", which is drawn the way the
 recording notebook (hygro_therm.ipynb) draws it: every line of the last 8 s on a fixed 0-1023 axis,
-with the thermistor amplifier's DAC voltage (dac) next to its latest reading.
+with the DAC voltage next to its latest reading.
 
 Only one program should read the Teensy's port: two readers each get only part of the lines.
 """
@@ -53,6 +56,7 @@ PLOT_HISTORY = 600  # Seconds of plotted points kept.
 SCOPE = {"therm": (0, 1023)}
 SCOPE_SECONDS = 8
 SCOPE_LINES = 8000  # Latest lines kept for the scopes: SCOPE_SECONDS at up to one line per ms.
+THERM_COLUMNS = ("therm", "dac")  # Saved and plotted only for the subject the thermistor is connected to.
 FLUSH_INTERVAL = 1  # Seconds between file flushes.
 
 _readers = {}  # {serial port: _Reader}
@@ -60,11 +64,12 @@ _readers_lock = threading.Lock()
 _no_header = {}  # {serial port: time its header last failed to arrive}
 
 
-def start(setup_name, data_file_path, print_func):
+def start(setup_name, data_file_path, print_func, therm=False):
     """Start logging and plotting the hygrostat unit of setup_name for one run. data_file_path is the
-    run's pyControl data file, or None if the run is not recorded (plot only). Returns a Session, or
-    None if config/hygrostat.json does not exist, does not list the setup or the Teensy can't be read.
-    Never raises, so a problem here can't stop the run from starting."""
+    run's pyControl data file, or None if the run is not recorded (plot only). therm: whether the
+    thermistor is connected to the run's subject; if not, its columns are neither saved nor plotted.
+    Returns a Session, or None if config/hygrostat.json does not exist, does not list the setup or the
+    Teensy can't be read. Never raises, so a problem here can't stop the run from starting."""
     if not os.path.exists(CONFIG_PATH):
         return None
     try:
@@ -84,7 +89,7 @@ def start(setup_name, data_file_path, print_func):
                 reader = _readers[port] = _Reader(port)
             try:
                 same_unit = any(s.unit == unit for s in reader.sessions)
-                session = Session(reader, unit, data_file_path, config.get("plot", ["RH", "flow"]))
+                session = Session(reader, unit, data_file_path, config.get("plot", ["RH", "flow"]), therm)
             except Exception:
                 _release(reader)
                 raise
@@ -93,7 +98,7 @@ def start(setup_name, data_file_path, print_func):
         if session.unknown_plot_names:
             print_func(f"\nHygrostat: not plotted, no such column: {', '.join(session.unknown_plot_names)}")
         saving = f"saving {os.path.basename(session.data_path)}" if session.data_path else "run not recorded"
-        print_func(f"\nHygrostat unit {unit} ({port}): {saving}")
+        print_func(f"\nHygrostat unit {unit} ({port}): {saving}" + ("; thermistor connected" if therm else ""))
         return session
     except Exception as e:
         print_func(f"\nHygrostat: not logged ({type(e).__name__}: {e})")
@@ -101,19 +106,23 @@ def start(setup_name, data_file_path, print_func):
 
 
 class Session:
-    """One run's share of the Teensy's lines: the shared columns and its unit's columns."""
+    """One run's share of the Teensy's lines: the shared columns and its unit's columns, without the
+    thermistor's unless it is connected to the run's subject."""
 
-    def __init__(self, reader, unit, data_file_path, plot_names):
+    def __init__(self, reader, unit, data_file_path, plot_names, therm):
         self.reader = reader
         self.unit = unit
         header = reader.header
         units = [_unit_of(name) for name in header]
         if unit not in units:
             raise ValueError(f"the Teensy's header has no columns for unit {unit}: {','.join(header)}")
-        self.columns = [i for i, u in enumerate(units) if u is None or u == unit]
+        left_out = () if therm else THERM_COLUMNS
+        self.columns = [i for i, u in enumerate(units) if u in (None, unit) and header[i] not in left_out]
         self.plot_names = []  # Columns to plot.
         self.unknown_plot_names = []  # Names in "plot" that match no column.
         for name in plot_names:
+            if name in left_out:
+                continue
             for column in (f"{name}{unit}", name):
                 if column in header:
                     self.plot_names.append(column)

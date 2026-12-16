@@ -6,7 +6,9 @@ Each simulated board replays a recorded session file as the bytes a pyboard send
 source/pyControl/framework.py output_data), so pyControl's own Pycboard.process_data, data logger,
 task plots, user API and hygrostat logger run unchanged. The task is the one named in the session
 files and has to be in the tasks folder; with more subjects than session files, files are used
-again. A simulated hygrostat Teensy stands in for the serial port of config/hygrostat.json.
+again. A simulated hygrostat Teensy stands in for the serial port of config/hygrostat.json, with
+its thermistor connected to the first subject (--therm): the subjects come from the Experiments
+tab's subjects table, in which that subject's Therm box is clicked.
 
 The script presses the buttons a user would (Show plots, Start all, Stop all, Close exp.) and fills
 in the total reward dialog. It prints what it finds, with PASS or FAIL for what it checks, and saves
@@ -60,6 +62,13 @@ parser.add_argument(
 )
 parser.add_argument(
     "--plot", nargs="+", default=["RH", "flow", "therm"], help='hygrostat columns to plot (default: "RH flow therm")'
+)
+parser.add_argument(
+    "--therm",
+    type=int,
+    default=1,
+    help="the subject (1 = the first) whose Therm box is ticked: the thermistor is connected to it; 0 for none "
+    "(default 1)",
 )
 parser.add_argument("--no-api", action="store_true", help="simulated boards do not declare api_class")
 parser.add_argument("--stub-fit", action="store_true", help="stand-in psignifit so the final fit is instant")
@@ -198,12 +207,14 @@ for i in range(max(N_SUBJECTS, args.then)):
     names.append(INFO[i % len(INFO)]["subject_id"])  # A session used again gets a subject of its own: X, X_2, ...
     subject = names[-1] if names.count(names[-1]) == 1 else f"{names[-1]}_{names.count(names[-1])}"
     ANIMALS.append((f"Rig{i + 1}", subject, SESSION_FILES[i % len(INFO)]))
+THERM_SUBJECT = ANIMALS[args.therm - 1][1] if 1 <= args.therm <= len(ANIMALS) else None
 
 # ----------------------------------------------------------------------------------------
 # Simulated hygrostat Teensy (for source/communication/hygrostat_logger.py)
 # ----------------------------------------------------------------------------------------
 
 N_UNITS = 4
+UNITS = {setup: i % N_UNITS for i, (setup, _, _) in enumerate(ANIMALS)}  # Setup: its hygrostat unit.
 HEADER = ",".join(
     ["time", "therm", "dac"]
     + [f"RH{i}" for i in range(N_UNITS)]
@@ -293,8 +304,7 @@ if args.no_hygrostat:
 else:
     hygrostat_logger.CONFIG_PATH = os.path.join(OUT, "hygrostat.json")  # Not the checkout's own config and its port.
     with open(hygrostat_logger.CONFIG_PATH, "w") as f:
-        units = {setup: i % N_UNITS for i, (setup, _, _) in enumerate(ANIMALS)}
-        json.dump({"port": "FAKE_TEENSY", "units": units, "plot": args.plot}, f)
+        json.dump({"port": "FAKE_TEENSY", "units": UNITS, "plot": args.plot}, f)
     hygrostat_logger.serial = types.SimpleNamespace(Serial=TeensySerial, SerialException=serial.SerialException)
 
 # ----------------------------------------------------------------------------------------
@@ -615,7 +625,7 @@ def save(widget, name):
     print(f"   saved {name}: {ok} ({widget.width()} x {widget.height()})")
 
 
-def experiment(n):
+def experiment(n, gui):
     animals = ANIMALS[:n]
     for setup, subject, tsv in animals:
         REPLAYS[f"FAKE:{setup}"] = Replay(tsv, args.speed, args.start_offset)
@@ -624,10 +634,48 @@ def experiment(n):
         task=TASK,
         hardware_test="no hardware test",
         data_dir=DATA_DIR,
-        subjects={subject: {"setup": setup, "run": True} for setup, subject, _ in reversed(animals)},
+        subjects=subjects_from_table(gui, animals),
         variables=[],
         subset_warning=False,
     )
+
+
+def subjects_from_table(gui, animals):
+    """The subjects as the Experiments tab's subjects table gives them after it was filled the way loading an
+    experiment file fills it and the Therm box of THERM_SUBJECT was clicked. Checks on the way that at most one
+    Therm box stays ticked and that an experiment saved before the Therm column existed reads back unchanged."""
+    cfg = gui.configure_experiment_tab
+    cfg.experiment_enable(True)  # As after an experiment is loaded: the table takes clicks.
+    table = cfg.subjects_table
+    table.all_setups = {setup for setup, _, _ in animals}
+    saved = {subject: {"setup": setup, "run": True} for setup, subject, _ in reversed(animals)}
+
+    def ticked():
+        return [table.item(row, 2).text() for row in range(table.num_subjects) if table.cellWidget(row, 3).isChecked()]
+
+    def click(subject):
+        row = [table.item(row, 2).text() for row in range(table.num_subjects)].index(subject)
+        table.cellWidget(row, 3).checkbox.click()
+        return ticked()
+
+    table.set_from_dict(saved)
+    check(table.get_subjects_dict() == saved and not ticked(),
+          f"subjects table from an experiment saved without Therm: reads back unchanged "
+          f"{table.get_subjects_dict() == saved}, Therm ticked {ticked()}")
+    clicks = [click(subject) for subject in saved] + [click(list(saved)[-1])]  # Each in turn, then the last again.
+    check(clicks == [[subject] for subject in saved] + [[]],
+          f"Therm boxes ticked after clicking each subject's in turn, then the last one again: {clicks}")
+    if len(saved) > 1:  # A file with two subjects marked therm (edited by hand): the last one stays ticked.
+        table.set_from_dict({**saved, **{s: dict(saved[s], therm=True) for s in list(saved)[:2]}})
+        check(ticked() == [list(saved)[1]], f"loaded with two subjects marked therm: Therm ticked {ticked()}")
+    table.set_from_dict(saved)
+    if THERM_SUBJECT in saved:
+        click(THERM_SUBJECT)
+    subjects = table.get_subjects_dict(filtered=True)
+    expected = {s: dict(e, therm=True) if s == THERM_SUBJECT else e for s, e in saved.items()}
+    check(subjects == expected, f"Therm of {THERM_SUBJECT} clicked: subjects {subjects}")
+    save(cfg, "configure_tab.png")
+    return subjects
 
 
 def describe_curves(name):
@@ -675,21 +723,26 @@ def describe_window(tab):
           f"overlap with plot window: {max(0, main.right() - fg.left())} px")
 
 
-def check_hygrostat_plots(tab, seconds_running):
-    """Each subject's hygrostat panels: therm as a scope (every line of the last 8 s on a fixed 0-1023 axis,
-    labelled with the DAC voltage), the binned columns on the states plot's time axis."""
-    for subject, task_plot in tab.experiment_plot.subject_plots.items():
+def check_hygrostat_plots(task_plots, seconds_running):
+    """Each subject's hygrostat panels ({subject: Task_plot}): therm, for the subject the thermistor is connected
+    to only, as a scope (every line of the last 8 s on a fixed 0-1023 axis, labelled with the DAC voltage), the
+    binned columns on the states plot's time axis."""
+    for subject, task_plot in task_plots.items():
         hp = task_plot.hygrostat_plot
-        if ("therm" in hp.names) != ("therm" in args.plot):
-            check(False, f"{subject}: hygrostat panels {hp.names}, --plot {args.plot}")
+        expected = [name for name in args.plot if subject == THERM_SUBJECT or name not in ("therm", "dac")]
+        names = hp.names if hp.widget.isVisibleTo(task_plot) else []
+        if ("therm" in names) != ("therm" in expected):
+            check(False, f"{subject}: hygrostat panels {names}, expected {expected}")
             continue
         states_x = task_plot.states_plot.axis.getViewBox().viewRange()[0]
-        binned = [name for name in hp.names if name not in hp.scope]
-        linked = [hp.axes[hp.names.index(name)].getViewBox().viewRange()[0] == states_x for name in binned]
-        check(len(hp.names) == len(args.plot) and all(linked),
-              f"{subject} panels {hp.names} for --plot {args.plot}; {binned} on the states plot's time axis "
-              f"({states_x[0]:.1f} to {states_x[1]:.1f} s): {linked}")
-        if "therm" not in hp.names:
+        binned = [name for name in names if name not in hp.scope]
+        ranges = [hp.axes[hp.names.index(name)].getViewBox().viewRange()[0] for name in binned]
+        off = [max(abs(a - b) for a, b in zip(x, states_x)) for x in ranges]  # Seconds.
+        linked = [d < 1e-6 for d in off]  # Linked views can differ in the last bits of their ranges.
+        check(len(names) == len(expected) and all(linked),
+              f"{subject} panels {names} for {expected}; {binned} on the states plot's time axis "
+              f"({states_x[0]:.1f} to {states_x[1]:.1f} s): {linked}, off by at most {max(off, default=0):.1g} s")
+        if "therm" not in names:
             continue
         i = hp.names.index("therm")
         (x0, x1), (y0, y1) = hp.axes[i].getViewBox().viewRange()
@@ -705,6 +758,34 @@ def check_hygrostat_plots(tab, seconds_running):
               and label.startswith("therm  ") and label.endswith("    dac  1.65"),
               f"{subject} therm scope: view x {x0:.2f} to {x1:.2f} s, y {y0:.1f} to {y1:.1f}; {n} lines from "
               f"{first:.2f} to {last:.3f} s, one per {step:.2f} ms, swing {swing:.0f} counts; label {label!r}")
+
+
+def check_hygrostat_files(runs):
+    """Each run's _serialdata.txt ({subject: (setup, pyControl data file, run log)}): the columns shared by all
+    units and its unit's, with the thermistor's (therm, dac) only for the subject it is connected to, which the
+    run log says; no column is reported missing."""
+    for subject, (setup, data_file, log) in runs.items():
+        connected = subject == THERM_SUBJECT
+        unit = UNITS[setup]
+        expected = ["time"] + (["therm", "dac"] if connected else []) + [f"RH{unit}", f"flow{unit}"]
+        expected += ["ambientTemp", "ambientRH", "beamCount", "sync"]
+        path = os.path.splitext(data_file)[0] + "_serialdata.txt"
+        with open(path, encoding="ascii") as f:
+            header = f.readline().rstrip("\n").split(",")
+            rows = [line.rstrip("\n").split(",") for line in f]
+        widths = sorted({len(row) for row in rows})
+        therm = "-"
+        if connected and header[1:3] == ["therm", "dac"] and widths == [len(header)]:
+            counts = np.array([float(row[1]) for row in rows])
+            therm = f"{counts.min():.0f}-{counts.max():.0f} counts, dac {sorted({row[2] for row in rows})}"
+            readings = 400 < counts.min() and counts.max() < 600 and therm.endswith("['1.65']")
+        else:
+            readings = not connected
+        said = "; thermistor connected" in log
+        check(header == expected and widths == [len(expected)] and len(rows) > 1000 and readings
+              and said == connected and "no such column" not in log,
+              f"{subject} {os.path.basename(path)}: {','.join(header)}; {len(rows)} lines of {widths} fields; therm "
+              f"{therm}; log says thermistor connected: {said}")
 
 
 def scenario(app, gui):
@@ -726,8 +807,9 @@ def scenario(app, gui):
     def setup():
         print(f"\n=== experiment with {state['n']} subjects (round {state['round']})")
         gui.tab_widget.setCurrentIndex(1)
+        ex = experiment(state["n"], gui)
         t0 = time.time()
-        tab.setup_experiment(experiment(state["n"]))
+        tab.setup_experiment(ex)
         print(f"   setup_experiment returned after {time.time() - t0:.1f} s; setup failed: "
               f"{[b.setup_failed for b in tab.subjectboxes]}")
         print(f"   boxes: {[b.title() for b in tab.subjectboxes]}; APIs: "
@@ -837,7 +919,7 @@ def scenario(app, gui):
               f"trials sent {[b.board.replay.n_trials_sent for b in tab.subjectboxes]}")
         report_timing()
         if not args.no_hygrostat:
-            check_hygrostat_plots(tab, time.time() - state["t_start"])
+            check_hygrostat_plots(tab.experiment_plot.subject_plots, time.time() - state["t_start"])
         save(tab.experiment_plot, f"r{state['round']}_plots_running.png")
         save(gui, f"r{state['round']}_main_running.png")
         describe_curves(f"r{state['round']}_running")
@@ -872,6 +954,11 @@ def scenario(app, gui):
             for l in (keep if len(keep) <= 14 else keep[:6] + ["      ..."] + keep[-8:]):
                 print("      " + l[:170])
         print("   files:", sorted(f for f in os.listdir(DATA_DIR) if not os.path.isdir(os.path.join(DATA_DIR, f))))
+        if not args.no_hygrostat:
+            check_hygrostat_files({
+                box.subject: (box.setup_name, box.board.data_logger.file_path, box.log_textbox.toPlainText())
+                for box in tab.subjectboxes
+            })
         close_with_rewards()
         QtCore.QTimer.singleShot(500, after_close)
 
@@ -1083,6 +1170,9 @@ def run_task_scenario(app, gui):
               f"{tab.start_button.isEnabled()}")
         tab.data_dir_text.setText(DATA_DIR)
         tab.subject_text.setText("" if args.no_subject else subject)
+        if subject == THERM_SUBJECT:
+            tab.therm_checkbox.click()
+        print(f"   Therm ticked: {tab.therm_checkbox.isChecked()}")
         tab.start_button.click()
         check(tab.running, f"running: {tab.running}; start button was {tab.start_button.text()!r}; hygrostat session: "
                            f"{tab.hygrostat is not None}")
@@ -1098,6 +1188,8 @@ def run_task_scenario(app, gui):
               f"{pct(gaps, 95):.1f}; "
               f"time per tick median {pct(d, 50):.2f} ms, 95% {pct(d, 95):.2f}, max {d.max():.0f}")
         print(f"   trials sent: {tab.board.replay.n_trials_sent}; API figures: {len(figures())}")
+        if not args.no_hygrostat:
+            check_hygrostat_plots({subject: tab.task_plot}, args.seconds)
         save(gui, "runtab_running.png")
         describe_curves("runtab_running")
         t0 = time.time()
@@ -1117,6 +1209,8 @@ def run_task_scenario(app, gui):
         for l in (keep if len(keep) <= 16 else keep[:8] + ["      ..."] + keep[-8:]):
             print("      " + l[:170])
         print("   files:", sorted(f for f in os.listdir(DATA_DIR) if not os.path.isdir(os.path.join(DATA_DIR, f))))
+        if not (args.no_hygrostat or args.no_subject):
+            check_hygrostat_files({subject: (setup, tab.board.data_logger.file_path, text)})
         print("\nuncaught exceptions:", errors if errors else "none")
         print("repeat stop_task calls:", repeat_stops if repeat_stops else "none")
         tab.disconnect()

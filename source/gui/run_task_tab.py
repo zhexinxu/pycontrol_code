@@ -81,6 +81,11 @@ class Run_task_tab(QtWidgets.QWidget):
         data_dir_button.setFixedWidth(30)
         subject_label = QtWidgets.QLabel("Subject ID:")
         self.subject_text = QtWidgets.QLineEdit()
+        self.therm_checkbox = QtWidgets.QCheckBox("Therm")
+        self.therm_checkbox.setToolTip(
+            "The hygrostat's thermistor is connected to this subject: its hygrostat log\n"
+            "and plots get the thermistor's columns (therm, dac)."
+        )
 
         filegroup_layout = QtWidgets.QGridLayout()
         filegroup_layout.addWidget(data_dir_label, 0, 0)
@@ -88,6 +93,7 @@ class Run_task_tab(QtWidgets.QWidget):
         filegroup_layout.addWidget(data_dir_button, 0, 2)
         filegroup_layout.addWidget(subject_label, 1, 0)
         filegroup_layout.addWidget(self.subject_text, 1, 1)
+        filegroup_layout.addWidget(self.therm_checkbox, 2, 1, 1, 2)
         filegroup_layout.setContentsMargins(pad, pad, pad, pad)
         self.file_groupbox.setLayout(filegroup_layout)
 
@@ -473,7 +479,9 @@ class Run_task_tab(QtWidgets.QWidget):
         if self.hygrostat:  # Left over from a run that did not stop cleanly.
             self.print_to_log(self.hygrostat.stop())
         data_file = self.board.data_logger.file_path if recording else None
-        self.hygrostat = hygrostat_logger.start(self.board_select.currentText(), data_file, self.print_to_log)
+        self.hygrostat = hygrostat_logger.start(
+            self.board_select.currentText(), data_file, self.print_to_log, self.therm_checkbox.isChecked()
+        )
         if self.hygrostat:
             self.task_plot.hygrostat_start(self.hygrostat)
         else:
