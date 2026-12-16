@@ -95,7 +95,7 @@ class Task_plot(QtWidgets.QWidget):
             return self.hide_hygrostat()
         self.events_plot.axis.getAxis("bottom").setLabel("")
         self.analog_plot.axis.getAxis("bottom").setLabel("")
-        self.layout.setRowStretch(3, 25 * len(session.plot_names))
+        self.layout.setRowStretch(3, 25 * (len(session.plot_names) + len(session.scope)))  # Scopes: twice the height.
 
     def hide_hygrostat(self):
         self.hygrostat_plot.hide()
@@ -316,7 +316,9 @@ class Analog_plot:
 
 class Hygrostat_plot:
     """Readings of a run's hygrostat unit from the Teensy's serial output, one plot per column,
-    each labelled with its latest value (see source/communication/hygrostat_logger.py)."""
+    each labelled with its latest value (see source/communication/hygrostat_logger.py). Scope
+    columns (therm) show every line of their last seconds on fixed axes of their own, like the
+    recording notebook; the others show binned readings on the task plots' time axis."""
 
     def __init__(self, parent=None):
         self.task_plot = parent
@@ -326,33 +328,41 @@ class Hygrostat_plot:
         self.widget.setVisible(False)
         self.session = None
         self.names = []  # Plotted columns.
+        self.scope = {}  # Plotted columns drawn as scopes: y range.
         self.axes, self.curves, self.labels = [], [], []
         self.last_draw = 0
 
     def run_start(self, session):
-        if session.plot_names != self.names:
-            self.make_plots(session.plot_names)
+        if session.plot_names != self.names or session.scope != self.scope:
+            self.make_plots(session.plot_names, session.scope, session.scope_seconds)
         for curve in self.curves:
             curve.setData(x=[], y=[])
         self.session = session
         self.widget.setVisible(True)
         self.update(force=True)
 
-    def make_plots(self, names):
+    def make_plots(self, names, scope, scope_seconds):
         for axis in self.axes:
             self.layout.removeWidget(axis)
             axis.setParent(None)
             axis.deleteLater()
-        self.names = list(names)
+        self.names, self.scope = list(names), dict(scope)
         self.axes, self.curves, self.labels = [], [], []
         for i, name in enumerate(self.names):
             axis = pg.PlotWidget()
             axis.showAxis("right")
             axis.hideAxis("left")
-            axis.setMouseEnabled(x=True, y=False)
             axis.showGrid(x=True, alpha=0.75)
-            axis.setLimits(xMax=0)
-            axis.setXLink(self.task_plot.states_plot.axis)
+            if name in self.scope:  # Fixed axes, as in the notebook's oscilloscope.
+                axis.setMouseEnabled(x=False, y=False)
+                axis.setMenuEnabled(False)
+                axis.hideButtons()
+                axis.setXRange(-scope_seconds, 0, padding=0)
+                axis.setYRange(*self.scope[name], padding=0.03)  # Readings at the ends stay visible.
+            else:
+                axis.setMouseEnabled(x=True, y=False)
+                axis.setLimits(xMax=0)
+                axis.setXLink(self.task_plot.states_plot.axis)
             axis.setClipToView(True)
             axis.setDownsampling(auto=True, mode="peak")
             if hasattr(self.task_plot, "axiswidth"):
@@ -361,10 +371,14 @@ class Hygrostat_plot:
             axis.getViewBox().addItem(label, ignoreBounds=True)
             label.setParentItem(axis.getViewBox())
             label.setPos(10, -5)
-            self.curves.append(axis.plot(pen=pg.mkPen(pg.intColor(i, len(self.names)))))
+            if name in self.scope:  # The thermistor trace: white, a little thicker than the others.
+                pen = pg.mkPen("w", width=1.5)
+            else:
+                pen = pg.mkPen(pg.intColor(i, len(self.names)))
+            self.curves.append(axis.plot(pen=pen))
             self.labels.append(label)
             self.axes.append(axis)
-            self.layout.addWidget(axis)
+            self.layout.addWidget(axis, 2 if name in self.scope else 1)
         self.axes[-1].getAxis("bottom").setLabel("Time (seconds)")
 
     def update(self, force=False):
@@ -374,9 +388,22 @@ class Hygrostat_plot:
         self.last_draw = time.time()
         try:
             t, values = self.session.plot_data()
-            texts = list(self.names)
-            if len(t):  # Latest values, and the ambient readings on the first plot.
-                texts = [f"{name}  {value:.1f}" for name, value in zip(self.names, values[-1])]
+            texts = list(self.names)  # Labels: name and latest value.
+            for i, name in enumerate(self.names):
+                if name not in self.scope:
+                    self.curves[i].setData(x=t, y=values[:, i])
+                    if len(t):
+                        texts[i] = f"{name}  {values[-1, i]:.1f}"
+            if self.scope:
+                t_lines, lines = self.session.scope_data()
+                for j, name in enumerate(self.scope):
+                    i = self.names.index(name)
+                    self.curves[i].setData(x=t_lines, y=lines[:, j])
+                    if len(t_lines):
+                        texts[i] = f"{name}  {lines[-1, j]:.0f}"
+                        if self.session.dac_name:
+                            texts[i] += f"    {self.session.dac_name}  {lines[-1, -1]:.2f}"
+            if len(t):  # The ambient readings on the first plot.
                 ambient = zip(self.session.text_names, values[-1, len(self.names) :])
                 ambient = [f"{name}  {value:.1f}" for name, value in ambient]
                 if ambient:  # After the unit's reading, or if the plot is too narrow for that, on a
@@ -386,8 +413,7 @@ class Hygrostat_plot:
                         if all(self.fits(line) for line in text.split("\n")):
                             break
                     texts[0] = text
-            for i, (curve, label, text) in enumerate(zip(self.curves, self.labels, texts)):
-                curve.setData(x=t, y=values[:, i])
+            for label, text in zip(self.labels, texts):
                 label.setText(text)
         except Exception:  # Never let the plot stop the run.
             logging.exception("Hygrostat plot")

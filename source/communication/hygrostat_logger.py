@@ -22,7 +22,10 @@ the setup's unit, in the format the recording notebooks write:
 `time` is the Teensy's clock (ms) and host_time is the computer's (time.time(), s). The Teensy's
 random sync bit also goes to the pyboard (teensy_sync events), which aligns the lines with the
 session's events. "plot" lists the columns drawn under the task plots: "RH" and "flow" stand for
-the unit's own columns (RH2, flow2), other names such as "therm" are used as they are.
+the unit's own columns (RH2, flow2), other names such as "therm" are used as they are. Columns are
+drawn as 20 ms means on the task plots' time axis, except "therm", which is drawn the way the
+recording notebook (hygro_therm.ipynb) draws it: every line of the last 8 s on a fixed 0-1023 axis,
+with the thermistor amplifier's DAC voltage (dac) next to its latest reading.
 
 Only one program should read the Teensy's port: two readers each get only part of the lines.
 """
@@ -45,6 +48,11 @@ HEADER_RETRY = 10  # Seconds after a header did not arrive before the Teensy is 
 CLOCK_EVERY = 250  # Lines per row of the serialclock file.
 PLOT_BIN = 20  # Milliseconds of lines averaged into one plotted point.
 PLOT_HISTORY = 600  # Seconds of plotted points kept.
+# Columns drawn like hygro_therm.ipynb's oscilloscope (4000 lines at 500 Hz on a 0-1023 axis), with their
+# y range: every line of the last SCOPE_SECONDS, on axes of their own.
+SCOPE = {"therm": (0, 1023)}
+SCOPE_SECONDS = 8
+SCOPE_LINES = 8000  # Latest lines kept for the scopes: SCOPE_SECONDS at up to one line per ms.
 FLUSH_INTERVAL = 1  # Seconds between file flushes.
 
 _readers = {}  # {serial port: _Reader}
@@ -82,6 +90,8 @@ def start(setup_name, data_file_path, print_func):
                 raise
         if same_unit:
             print_func(f"\nHygrostat: unit {unit} is already being logged for another run.")
+        if session.unknown_plot_names:
+            print_func(f"\nHygrostat: not plotted, no such column: {', '.join(session.unknown_plot_names)}")
         saving = f"saving {os.path.basename(session.data_path)}" if session.data_path else "run not recorded"
         print_func(f"\nHygrostat unit {unit} ({port}): {saving}")
         return session
@@ -102,11 +112,17 @@ class Session:
             raise ValueError(f"the Teensy's header has no columns for unit {unit}: {','.join(header)}")
         self.columns = [i for i, u in enumerate(units) if u is None or u == unit]
         self.plot_names = []  # Columns to plot.
+        self.unknown_plot_names = []  # Names in "plot" that match no column.
         for name in plot_names:
             for column in (f"{name}{unit}", name):
                 if column in header:
                     self.plot_names.append(column)
                     break
+            else:
+                self.unknown_plot_names.append(name)
+        self.scope = {name: SCOPE[name] for name in self.plot_names if name in SCOPE}  # Name: y range.
+        self.scope_seconds = SCOPE_SECONDS
+        self.dac_name = "dac" if self.scope and "dac" in header else None  # The thermistor amplifier's offset (V).
         self.text_names = [name for name in ("ambientTemp", "ambientRH") if name in header]
         self.n_lines = 0
         self.first_time = None  # Teensy time of the first and last line written (ms).
@@ -131,6 +147,12 @@ class Session:
         """Time relative to now (s) and the binned readings of the plotted columns then the
         ambient columns, one row per point."""
         return self.reader.recent(self.plot_names + self.text_names)
+
+    def scope_data(self):
+        """Time relative to now (s) and every line of the last scope_seconds: the scope columns, then
+        the dac column if there is one."""
+        names = list(self.scope) + ([self.dac_name] if self.dac_name else [])
+        return self.reader.recent_lines(names, self.scope_seconds)
 
     def stop(self):
         """Stop logging for this run, close its files and return a summary for the run's log.
@@ -219,6 +241,8 @@ class _Reader:
         self.last_host = None
         self.history = np.full((int(PLOT_HISTORY * 1000 / PLOT_BIN), self.n_columns), np.nan)
         self.n_points = 0
+        self.latest = np.full((SCOPE_LINES, self.n_columns), np.nan)  # The latest lines, for the scopes.
+        self.n_latest = 0
         self.bin = None
         self.bin_sum = None
         self.bin_n = 0
@@ -287,27 +311,41 @@ class _Reader:
                 self.last_time, self.last_host = rows[-1][1], host_time
 
     def add_to_history(self, fields, t):
-        """Average lines in PLOT_BIN ms bins for plotting."""
+        """Keep the latest lines for the scopes and average lines in PLOT_BIN ms bins for the other plots."""
+        values = _floats(fields)
+        self.latest[self.n_latest % SCOPE_LINES] = values
+        self.n_latest += 1
         b = t // PLOT_BIN
         if b != self.bin:
             if self.bin_n:
                 self.history[self.n_points % len(self.history)] = self.bin_sum / self.bin_n
                 self.n_points += 1
             self.bin, self.bin_sum, self.bin_n = b, np.zeros(self.n_columns), 0
-        self.bin_sum += _floats(fields)
+        self.bin_sum += values
         self.bin_n += 1
 
     def recent(self, names):
         """Time relative to now (s) and the named columns of the binned history, oldest first."""
-        columns = [0] + [self.header.index(name) for name in names]  # Column 0 is the Teensy's time.
         with self.lock:
-            n, size = self.n_points, len(self.history)
-            if n <= size:
-                data = self.history[:n, columns]
-            else:
-                i = n % size
-                data = np.concatenate((self.history[i:, columns], self.history[:i, columns]))
-            now = 0 if self.last_time is None else self.last_time + 1000 * (time.time() - self.last_host)
+            return self._ordered(self.history, self.n_points, names)
+
+    def recent_lines(self, names, seconds):
+        """Time relative to now (s) and the named columns of the lines of the last `seconds`, oldest first."""
+        with self.lock:
+            t, values = self._ordered(self.latest, self.n_latest, names)
+        keep = t >= -seconds
+        return t[keep], values[keep]
+
+    def _ordered(self, array, n, names):
+        """Time relative to now (s) and the named columns of the n rows written so far to a ring
+        buffer, oldest first. Call with the lock held."""
+        columns = [0] + [self.header.index(name) for name in names]  # Column 0 is the Teensy's time.
+        if n <= len(array):
+            data = array[:n, columns]
+        else:
+            i = n % len(array)
+            data = np.concatenate((array[i:, columns], array[:i, columns]))
+        now = 0 if self.last_time is None else self.last_time + 1000 * (time.time() - self.last_host)
         return (data[:, 0] - now) / 1000, data[:, 1:]
 
     def add(self, session):

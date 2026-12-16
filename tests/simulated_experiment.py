@@ -58,6 +58,9 @@ parser.add_argument(
 parser.add_argument(
     "--no-hygrostat", action="store_true", help="no simulated hygrostat Teensy: hygrostat logging is off"
 )
+parser.add_argument(
+    "--plot", nargs="+", default=["RH", "flow", "therm"], help='hygrostat columns to plot (default: "RH flow therm")'
+)
 parser.add_argument("--no-api", action="store_true", help="simulated boards do not declare api_class")
 parser.add_argument("--stub-fit", action="store_true", help="stand-in psignifit so the final fit is instant")
 parser.add_argument(
@@ -291,7 +294,7 @@ else:
     hygrostat_logger.CONFIG_PATH = os.path.join(OUT, "hygrostat.json")  # Not the checkout's own config and its port.
     with open(hygrostat_logger.CONFIG_PATH, "w") as f:
         units = {setup: i % N_UNITS for i, (setup, _, _) in enumerate(ANIMALS)}
-        json.dump({"port": "FAKE_TEENSY", "units": units, "plot": ["RH", "flow"]}, f)
+        json.dump({"port": "FAKE_TEENSY", "units": units, "plot": args.plot}, f)
     hygrostat_logger.serial = types.SimpleNamespace(Serial=TeensySerial, SerialException=serial.SerialException)
 
 # ----------------------------------------------------------------------------------------
@@ -672,6 +675,38 @@ def describe_window(tab):
           f"overlap with plot window: {max(0, main.right() - fg.left())} px")
 
 
+def check_hygrostat_plots(tab, seconds_running):
+    """Each subject's hygrostat panels: therm as a scope (every line of the last 8 s on a fixed 0-1023 axis,
+    labelled with the DAC voltage), the binned columns on the states plot's time axis."""
+    for subject, task_plot in tab.experiment_plot.subject_plots.items():
+        hp = task_plot.hygrostat_plot
+        if ("therm" in hp.names) != ("therm" in args.plot):
+            check(False, f"{subject}: hygrostat panels {hp.names}, --plot {args.plot}")
+            continue
+        states_x = task_plot.states_plot.axis.getViewBox().viewRange()[0]
+        binned = [name for name in hp.names if name not in hp.scope]
+        linked = [hp.axes[hp.names.index(name)].getViewBox().viewRange()[0] == states_x for name in binned]
+        check(len(hp.names) == len(args.plot) and all(linked),
+              f"{subject} panels {hp.names} for --plot {args.plot}; {binned} on the states plot's time axis "
+              f"({states_x[0]:.1f} to {states_x[1]:.1f} s): {linked}")
+        if "therm" not in hp.names:
+            continue
+        i = hp.names.index("therm")
+        (x0, x1), (y0, y1) = hp.axes[i].getViewBox().viewRange()
+        x, y = hp.curves[i].xData, hp.curves[i].yData
+        n = 0 if x is None else len(x)
+        first, last = (x.min(), x.max()) if n else (np.nan, np.nan)
+        step = 1000 * np.median(np.diff(x)) if n > 1 else np.nan
+        swing = y.max() - y.min() if n else np.nan  # The simulated Teensy's therm: 500 + 60 sin(3.1 Hz) + noise.
+        label = hp.labels[i].textItem.toPlainText()
+        enough = n >= 0.8 * 500 * min(8, seconds_running - 1)
+        check(abs(x0 + 8) < 1e-6 and abs(x1) < 1e-6 and abs(y0 + 30.69) < 0.01 and abs(y1 - 1053.69) < 0.01
+              and enough and first >= -8.01 and last <= 0.05 and abs(step - 2) < 0.2 and 100 < swing < 160
+              and label.startswith("therm  ") and label.endswith("    dac  1.65"),
+              f"{subject} therm scope: view x {x0:.2f} to {x1:.2f} s, y {y0:.1f} to {y1:.1f}; {n} lines from "
+              f"{first:.2f} to {last:.3f} s, one per {step:.2f} ms, swing {swing:.0f} counts; label {label!r}")
+
+
 def scenario(app, gui):
     tab = gui.run_experiment_tab
     gui.setups_tab.get_port = lambda setup_name: f"FAKE:{setup_name}"  # No setups are saved on this computer.
@@ -801,6 +836,8 @@ def scenario(app, gui):
               f"{[b.status_text.text() for b in tab.subjectboxes]}, "
               f"trials sent {[b.board.replay.n_trials_sent for b in tab.subjectboxes]}")
         report_timing()
+        if not args.no_hygrostat:
+            check_hygrostat_plots(tab, time.time() - state["t_start"])
         save(tab.experiment_plot, f"r{state['round']}_plots_running.png")
         save(gui, f"r{state['round']}_main_running.png")
         describe_curves(f"r{state['round']}_running")
